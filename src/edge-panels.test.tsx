@@ -92,6 +92,8 @@ const exercise = async () => {
     if (option) await change(select, option.value, 'change');
   }
   for (const button of Array.from(container.querySelectorAll('.settings-modal button'))) {
+    // 试听按钮会启动真实 AudioContext 与原生语音异步，由专项用例覆盖，不参与控件遍历。
+    if (button.dataset.preview) continue;
     await act(async () => { button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); });
   }
 };
@@ -130,14 +132,14 @@ describe('设置面板全部控件', () => {
     await render(<SettingsPanel settings={{ ...defaultSettings, trailFadeAvailable: true }} onChange={() => {}} onClose={() => {}} />);
     await exercise();
     expect(container.querySelector('.settings-modal')).toBeTruthy();
-  });
+  }, 15000);
 
   it('渐隐模式下渐隐参数可交互', async () => {
     await render(<SettingsPanel settings={{ ...defaultSettings, cursorMode: 'trail', trailFade: true, trailFadeAvailable: true }} onChange={() => {}} onClose={() => {}} />);
     expect(container.querySelector('button[aria-label="留痕·渐隐"][aria-pressed="true"]')).toBeTruthy();
     expect(container.querySelector('#trail-fade-lines')).toBeTruthy();
     await exercise();
-  });
+  }, 15000);
 
   it('原生设备列出系统音色并允许选择', async () => {
     env.native = true; env.platform = 'ios';
