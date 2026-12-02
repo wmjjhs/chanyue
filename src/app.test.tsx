@@ -7,6 +7,7 @@ import { createRoot } from 'react-dom/client';
 import App from './App';
 import { defaultSettings } from './model';
 import { sampleBooks } from './samples';
+import { SaveStatus } from './components';
 
 const store = vi.hoisted(() => ({ failLoad: false, failSave: false, failImport: false, books: null, delayLoad: false, delaySave: false, throwValue: false }));
 vi.mock('./storage', () => ({
@@ -45,6 +46,9 @@ vi.mock('./Reader', () => ({
     <button onClick={() => props.onProgress({ line: 1, offset: null, character: 2, completed: false })}>保存进度</button>
     <button onClick={() => void props.onBookState({ practice: { source: 0, span: 1, mask: 'full', unit: 'paragraph' } })}>保存状态</button>
     <button onClick={() => props.onBookState({ listening: { source: 0, completed: false, rate: 1 } }).catch(() => {})}>保存听读</button>
+    <button data-testid="quick-speed" onClick={() => props.onQuickSettings({ speed: props.settings.speed + 20 })}>快速调速</button>
+    <output data-testid="reading-speed">{props.settings.speed}</output>
+    <SaveStatus global />
   </div>,
 }));
 vi.mock('./BackupPanel', () => ({
@@ -100,11 +104,13 @@ beforeEach(() => {
     HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', ''); };
     HTMLDialogElement.prototype.close = function () { this.removeAttribute('open'); };
   }
+  window.scrollTo = vi.fn();
   vi.clearAllMocks();
 });
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  vi.useRealTimers();
 });
 
 describe('书架主界面', () => {
@@ -180,6 +186,36 @@ describe('书架主界面', () => {
     await click('.delete-area .danger-button');
   });
 
+  it('重命名和删除失败直接在管理弹窗内提示，保留输入并可重试', async () => {
+    await renderApp();
+    const initialCount = container.querySelectorAll('.book-card').length;
+    await click('.book-menu');
+    await change('#rename-book', '尚未保存的新书名', 'input');
+    store.failSave = true;
+    const submit = async () => act(async () => {
+      container.querySelector('.manage-modal form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+    await submit();
+    expect(container.querySelector('.manage-modal [role="alert"]').textContent).toContain('书名尚未保存');
+    expect(container.querySelector('#rename-book').value).toBe('尚未保存的新书名');
+    expect(container.querySelector('.toast-success')).toBeNull();
+    store.failSave = false;
+    await submit();
+    expect(container.querySelector('.manage-modal')).toBeNull();
+    await click('.book-menu');
+    expect(container.querySelector('.manage-modal [role="alert"]')).toBeNull();
+    await click('.delete-area .danger-text');
+    store.failSave = true;
+    await click('.delete-area .danger-button');
+    expect(container.querySelector('.manage-modal [role="alert"]').textContent).toContain('移除未完成');
+    expect(container.querySelectorAll('.book-card')).toHaveLength(initialCount);
+    store.failSave = false;
+    await click('.delete-area .danger-button');
+    expect(container.querySelector('.manage-modal')).toBeNull();
+    expect(container.querySelectorAll('.book-card')).toHaveLength(initialCount - 1);
+  });
+
   it('打开备份、指南与设置面板并触发回调', async () => {
     await renderApp();
     await click('.library-footer button:nth-of-type(1)');
@@ -203,13 +239,21 @@ describe('书架主界面', () => {
     expect(container.querySelector('.book-grid')).toBeTruthy();
   });
 
-  it('写入失败仍保留界面并给出提示', async () => {
+  it('写入失败持续展示未保存和重试入口，不用成功图标或自动消失', async () => {
     await renderApp();
+    vi.useFakeTimers();
     store.failSave = true;
     await click('.book-cover-area');
     await click('[data-testid="reader"] button:nth-child(3)');
-    await act(async () => { await Promise.resolve(); });
-    expect(container.querySelector('.toast')).toBeTruthy();
+    await act(async () => { await Promise.resolve(); vi.advanceTimersByTime(7000); });
+    expect(container.querySelector('.save-status-global').textContent).toContain('尚未保存');
+    expect(container.querySelector('.save-status-global').getAttribute('role')).toBe('alert');
+    expect(container.querySelector('.toast-success')).toBeNull();
+    await click('.save-status-global button');
+    expect(container.querySelector('.save-status-global')).toBeTruthy();
+    store.failSave = false;
+    await click('.save-status-global button');
+    expect(container.querySelector('.save-status-global')).toBeNull();
   });
 
   it('听读位置写入失败时登记重试，备份前等待写入可成功或明确失败', async () => {
@@ -276,14 +320,98 @@ describe('书架状态与时序分支矩阵', () => {
     store.books = [{ ...sampleBooks[0], lastReadAt: 0, completed: false, character: undefined }];
     await renderApp();
     expect(container.textContent).toContain('开启阅读');
-    expect(container.textContent).toContain('等待开启');
+    expect(container.querySelector('.continue-activity').textContent).toContain('当前0%');
   });
 
   it('已读书显示进度与继续阅读', async () => {
     store.books = [{ ...sampleBooks[0], lastReadAt: 123, character: 3, completed: false }];
     await renderApp();
     expect(container.textContent).toContain('继续阅读');
-    expect(container.textContent).toContain('此刻，继续阅读');
+    expect(container.textContent).toContain('上次在阅读');
+  });
+
+  it('书架按实际方式展示听书和背诵，不把练习段落伪装成已读百分比', async () => {
+    const preference = { mode: 'practice', fontSize: 28, speed: 240, sentenceMode: false };
+    store.books = [
+      { ...sampleBooks[0], lastReadAt: 20, readingPreference: preference, practice: { source: 0, span: 1, unit: 'paragraph', mask: 'partial', partialMask: { visible: 2, hidden: 1 } } },
+      { ...sampleBooks[1], lastReadAt: 10, readingPreference: { ...preference, mode: 'listening' }, listening: { source: sampleBooks[1].lines.join('\n').length, rate: 1, completed: true } },
+    ];
+    await renderApp();
+    expect(container.querySelector('.continue-button').textContent).toContain('继续背诵');
+    expect(container.querySelector('.continue-activity').textContent).toContain('留2遮1');
+    expect(container.querySelector('.continue-activity .progress-track')).toBeNull();
+    expect(container.querySelector('.book-card[data-mode="practice"] .book-activity-detail').textContent).toContain('第1 /');
+    expect(container.querySelector('.book-card[data-mode="listening"] .book-activity-detail').textContent).toContain('已听完');
+    await click('.shelf-tabs button:nth-child(3)');
+    expect(container.querySelectorAll('.book-card')).toHaveLength(1);
+    expect(container.querySelector('.book-card').getAttribute('data-mode')).toBe('listening');
+    await click('.shelf-tabs button:nth-child(2)');
+    expect(container.querySelectorAll('.book-card')).toHaveLength(1);
+    expect(container.querySelector('.book-card').getAttribute('data-mode')).toBe('practice');
+  });
+
+  it('已读完的书回看前文仍在已完成列表，保存的当前位置不被重置', async () => {
+    const { savePosition } = await import('./storage');
+    store.books = [{ ...sampleBooks[0], completed: true, character: sampleBooks[0].lines.join('\n').length }];
+    await renderApp();
+    await click('.book-cover-area');
+    await click('[data-testid="reader"] button:nth-child(3)');
+    expect(savePosition.mock.lastCall[0]).toMatchObject({ completed: false, readingFinished: true, character: 2 });
+    await click('[data-testid="reader"] button:first-child');
+    await click('.shelf-tabs button:nth-child(3)');
+    expect(container.querySelectorAll('.book-card')).toHaveLength(1);
+    expect(container.querySelector('.book-progress-row .finished')).toBeTruthy();
+  });
+
+  it('快捷调速只保存本书，失败提示在弹窗内可重试且只提交最新偏好', async () => {
+    const { saveBookState, saveSettings } = await import('./storage');
+    await renderApp();
+    await click('.book-cover-area');
+    store.failSave = true;
+    await click('[data-testid="quick-speed"]');
+    expect(container.querySelector('[data-testid="reading-speed"]').textContent).toBe('260');
+    expect(container.querySelector('.save-status-global')).toBeTruthy();
+    await click('[data-testid="quick-speed"]');
+    expect(container.querySelector('[data-testid="reading-speed"]').textContent).toBe('280');
+    await click('[data-testid="reader"] button:nth-child(2)');
+    expect(container.querySelector('.settings-modal .save-status').textContent).toContain('尚未保存');
+    store.failSave = false;
+    await click('.settings-modal .save-status button');
+    expect(saveBookState.mock.lastCall[1].readingPreference.speed).toBe(280);
+    expect(saveSettings).not.toHaveBeenCalled();
+    expect(container.querySelector('.save-status')).toBeNull();
+    await cancel();
+    await click('[data-testid="reader"] button:first-child');
+    await click('.mobile-nav button:nth-child(3)');
+    expect(container.querySelector('#reading-speed').value).toBe('240');
+  });
+
+  it('延迟的旧写入失败不覆盖已经保存的新设置', async () => {
+    const { saveBookState } = await import('./storage');
+    await renderApp(); await click('.book-cover-area');
+    let rejectOld;
+    saveBookState.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectOld = reject; }));
+    await click('[data-testid="quick-speed"]');
+    await click('[data-testid="quick-speed"]');
+    await act(async () => { rejectOld(new Error('quota')); await Promise.resolve(); });
+    expect(container.querySelector('.save-status')).toBeNull();
+    expect(container.querySelector('[data-testid="reading-speed"]').textContent).toBe('280');
+  });
+
+  it('夜读主题作用于整个应用并同步页面主题色，卸载后还原', async () => {
+    const { loadSettings } = await import('./storage');
+    loadSettings.mockResolvedValueOnce({ ...defaultSettings, pageColor: '#202722', lineColor: '#2c352e', textColor: '#dfdfcf' });
+    const meta = document.createElement('meta'); meta.name = 'theme-color'; meta.content = '#f7f7f2'; document.head.append(meta);
+    try {
+      await renderApp();
+      expect(container.querySelector('.app-root').dataset.theme).toBe('dark');
+      expect(meta.content).toBe('#202722');
+      expect(document.documentElement.style.colorScheme).toBe('dark');
+      await click('.mobile-nav button:nth-child(3)');
+      expect(container.querySelector('.settings-modal').closest('[data-theme="dark"]')).toBeTruthy();
+      act(() => root.unmount()); root = createRoot(container);
+      expect(meta.content).toBe('#f7f7f2');
+    } finally { meta.remove(); }
   });
 
   it.each(['name', 'added', 'recent'])('按 %s 排序与筛选都能渲染', async sort => {

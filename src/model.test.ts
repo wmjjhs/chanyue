@@ -69,6 +69,14 @@ describe('阅读设置与进度', () => {
     expect(progressOf(sampleBooks[0])).toBe(0);
     expect(progressOf({ ...sampleBooks[0], completed: true })).toBe(100);
   });
+  it('完成历史不改变当前进度百分比和阅读器初始定位', () => {
+    const lines = ['甲乙丙丁', '戊己庚辛'], doc = createDocument(lines);
+    const book = { ...sampleBooks[0], lines, character: 3, line: 0, completed: false, readingFinished: true };
+    expect(progressOf(book)).toBe(33);
+    expect(initialPosition(book, doc)).toBe(initialPosition({ ...book, readingFinished: undefined }, doc));
+    expect(initialPosition(book, doc)).toBe(3);
+    expect(initialPosition({ ...book, completed: true }, doc)).toBe(8);
+  });
 });
 
 describe('多行逐字阅读', () => {

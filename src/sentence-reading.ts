@@ -36,14 +36,29 @@ export function advanceSentence(position: number, increment: number, stop: numbe
   return { position: Math.min(stop, position + Math.max(0, increment)), stopped: position + Math.max(0, increment) >= stop };
 }
 export type MaskLevel = 'full' | 'partial' | 'cue' | 'hidden';
-export function maskSentence(text: string, level: MaskLevel): string {
+export type PartialMask = { visible: number; hidden: number };
+export const DEFAULT_PARTIAL_MASK: Readonly<PartialMask> = { visible: 1, hidden: 1 };
+export const MAX_PARTIAL_MASK_COUNT = 10;
+
+export function validatePartialMask(value: unknown): PartialMask {
+  const pattern = value as PartialMask;
+  if (!pattern || typeof pattern !== 'object' || Array.isArray(pattern)
+    || !Number.isInteger(pattern.visible) || pattern.visible < 1 || pattern.visible > MAX_PARTIAL_MASK_COUNT
+    || !Number.isInteger(pattern.hidden) || pattern.hidden < 1 || pattern.hidden > MAX_PARTIAL_MASK_COUNT) throw new Error('遮字间隔无效，请选择1–10字。');
+  return { visible: pattern.visible, hidden: pattern.hidden };
+}
+
+export function maskSentence(text: string, level: MaskLevel, pattern: PartialMask = DEFAULT_PARTIAL_MASK): string {
   if (level === 'full') return text;
   const segments = typeof Intl.Segmenter === 'function' ? Array.from(new Intl.Segmenter('zh', { granularity: 'grapheme' }).segment(text), part => part.segment) : Array.from(text);
-  let count = 0;
+  const sentences = level === 'cue' ? splitSentences(text) : [];
+  let count = 0, offset = 0, sentence = 0;
   return segments.map(glyph => {
+    while (sentence < sentences.length && offset >= sentences[sentence].start) { count = 0; sentence++; }
+    offset += glyph.length;
     if (/^[\p{P}\p{Z}\p{M}\s]+$/u.test(glyph)) return glyph;
     const index = count++;
-    return level === 'partial' && index % 2 === 0 || level === 'cue' && index < 2 ? glyph : '＿';
+    return level === 'partial' && index % (pattern.visible + pattern.hidden) < pattern.visible || level === 'cue' && index < 2 ? glyph : '＿';
   }).join('');
 }
 export function practiceSentences(text: string, sentences: Sentence[], index: number, count: number): Sentence[] {

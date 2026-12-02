@@ -72,9 +72,10 @@ def main():
             page.locator('#font-size').fill('12')
             page.locator('#max-lines').fill('30')
             page.locator('#cursor-row').fill('18')
-            page.get_by_label('下划线颜色', exact=True).fill('#e5b77b')
+            page.get_by_label('指引线颜色', exact=True).fill('#e5b77b')
             page.locator('#cursor-thickness').fill('6')
-            page.get_by_role('button', name='划线留痕', exact=True).click()
+            page.get_by_role('button', name='留痕·渐隐', exact=True).click()
+            page.locator('.fade-advanced summary').click()
             for key, value in [('trailCurrent', '80'), ('trailRecent', '45'), ('trailMinimum', '0'), ('trail-fade-lines', '7'), ('trail-fade-duration', '0.7'), ('ambient-volume', '0')]:
                 page.locator('#' + key).fill(value)
             page.locator('#ambient-enabled').check()
@@ -109,6 +110,7 @@ def main():
             expect(page.locator('.reading-glyph[data-word="-1"]')).to_have_count(0)
             assert active_count(page) == 0
             page.get_by_role('button', name='阅读设置', exact=True).click()
+            page.locator('.fade-advanced summary').click()
             for key, value in [('trailCurrent', '80'), ('trailRecent', '45'), ('trailMinimum', '0'), ('trail-fade-lines', '7'), ('trail-fade-duration', '0.7'), ('ambient-volume', '0')]:
                 expect(page.locator('#' + key)).to_have_value(value)
             expect(page.locator('#ambient-enabled')).to_be_checked()

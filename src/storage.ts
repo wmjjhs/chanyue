@@ -9,7 +9,7 @@ import { deleteNativeBook, loadNativeBooks, loadNativeSettings, saveNativeBook, 
 import { changeNotes, validateNotes, validateContents, type ReadingNote, type NoteChange } from './reading-tools';
 import { createBackup, validateBackup, validateLocalEntries, planRestore, type Backup, type RestoreResult } from './backup';
 import { exportNativeBackup, restoreNativeBackup, saveNativeBookState } from './native-storage';
-import { validateBookState, type BookState } from './book-state';
+import { readingHistoryOf, validateBookState, type BookState } from './book-state';
 
 type Position = Pick<Book, 'id' | 'line' | 'offset' | 'character' | 'completed' | 'lastReadAt'> & BookState;
 interface LibraryDB extends DBSchema {
@@ -41,14 +41,21 @@ export async function loadBooks(): Promise<Book[]> {
   const books = await tx.objectStore('books').getAll();
   const positions = new Map((await tx.objectStore('positions').getAll()).map(position => [position.id, position]));
   await tx.done;
-  return books.map(book => ({ ...book, typography: validateTypography(book.typography, textLength(book.lines)), contents: validateContents(book.contents, textLength(book.lines)), ...positions.get(book.id), ...validateBookState({ ...book, ...positions.get(book.id) }, textLength(book.lines)) }))
+  return books.map(book => ({ ...book, typography: validateTypography(book.typography, textLength(book.lines)), contents: validateContents(book.contents, textLength(book.lines)), ...positions.get(book.id), ...validateBookState({ ...book, ...positions.get(book.id) }, textLength(book.lines)), ...readingHistoryOf(book, positions.get(book.id)) }))
     .sort((a, b) => b.lastReadAt - a.lastReadAt || a.createdAt - b.createdAt);
 }
 
 export async function saveBook(book: Book) {
   if (Capacitor.isNativePlatform()) return saveNativeBook(book);
-  const db = await database();
-  await db.put('books', book);
+  const db = await database(), tx = db.transaction(['books', 'positions'], 'readwrite');
+  try {
+    const stored = await tx.objectStore('books').get(book.id), previous = await tx.objectStore('positions').get(book.id);
+    await tx.objectStore('books').put({ ...book, ...readingHistoryOf(stored, previous, book) });
+    await tx.done;
+  } catch (error) {
+    try { tx.abort(); } catch {}
+    await tx.done.catch(() => {}); throw error;
+  }
 }
 
 export async function savePosition(book: Book) {
@@ -56,10 +63,17 @@ export async function savePosition(book: Book) {
   const { id, line, offset, character, completed, lastReadAt } = book;
   const db = await database();
   const tx = db.transaction(['books', 'positions'], 'readwrite');
-  if (await tx.objectStore('books').count(id)) {
-    await tx.objectStore('positions').put({ ...await tx.objectStore('positions').get(id), id, line, offset, character, completed, lastReadAt });
+  try {
+    const stored = await tx.objectStore('books').get(id);
+    if (stored) {
+      const previous = await tx.objectStore('positions').get(id);
+      await tx.objectStore('positions').put({ ...previous, id, line, offset, character, completed, lastReadAt, ...readingHistoryOf(stored, previous, book) });
+    }
+    await tx.done;
+  } catch (error) {
+    try { tx.abort(); } catch {}
+    await tx.done.catch(() => {}); throw error;
   }
-  await tx.done;
 }
 
 export async function saveBookState(id: string, change: BookState): Promise<BookState> {
@@ -69,7 +83,7 @@ export async function saveBookState(id: string, change: BookState): Promise<Book
     const book = await tx.objectStore('books').get(id);
     if (!book) throw new Error('书籍已删除，使用记录未保存。');
     const previous = await tx.objectStore('positions').get(id) ?? { id, line: book.line, offset: book.offset, character: book.character, completed: book.completed, lastReadAt: book.lastReadAt };
-    const state = { ...validateBookState({ ...book, ...previous }, textLength(book.lines)), ...validateBookState(change, textLength(book.lines)) };
+    const state = { ...validateBookState({ ...book, ...previous }, textLength(book.lines)), ...validateBookState(change, textLength(book.lines)), ...readingHistoryOf(book, previous, change) };
     await tx.objectStore('positions').put({ ...previous, ...state });
     await tx.done; return state;
   } catch (error) {
@@ -127,7 +141,7 @@ export async function exportBackup(): Promise<Backup> {
   const [books, positions, notes, noteKeys] = await Promise.all([tx.objectStore('books').getAll(), tx.objectStore('positions').getAll(), tx.objectStore('notes').getAll(), tx.objectStore('notes').getAllKeys()]);
   await tx.done;
   const progress = new Map(positions.map(value => [value.id, value])), records = new Map(noteKeys.map((key, index) => [key, notes[index]]));
-  return createBackup(books.map(book => ({ book: { ...book, ...progress.get(book.id) }, notes: records.get(book.id) ?? [] })), settings);
+  return createBackup(books.map(book => ({ book: { ...book, ...progress.get(book.id), ...readingHistoryOf(book, progress.get(book.id)) }, notes: records.get(book.id) ?? [] })), settings);
 }
 export async function restoreBackup(value: Backup): Promise<RestoreResult> {
   const backup = validateBackup(value);
@@ -136,8 +150,8 @@ export async function restoreBackup(value: Backup): Promise<RestoreResult> {
   try {
     const [books, positions, notes, noteKeys] = await Promise.all([tx.objectStore('books').getAll(), tx.objectStore('positions').getAll(), tx.objectStore('notes').getAll(), tx.objectStore('notes').getAllKeys()]);
     const progress = new Map(positions.map(value => [value.id, value])), records = new Map(noteKeys.map((key, index) => [key, notes[index]]));
-    const current = validateLocalEntries(books.map(book => ({ book: { ...book, ...progress.get(book.id) }, notes: records.get(book.id) ?? [] })));
-    const { additions, skipped } = planRestore(current, backup.books);
+    const current = validateLocalEntries(books.map(book => ({ book: { ...book, ...progress.get(book.id), ...readingHistoryOf(book, progress.get(book.id)) }, notes: records.get(book.id) ?? [] })));
+    const { additions, skipped } = planRestore(current, validateLocalEntries(backup.books.map(entry => ({ ...entry, book: { ...entry.book, ...readingHistoryOf(entry.book) } }))));
     for (const { book, notes: records } of additions) {
       await tx.objectStore('positions').delete(book.id);
       await tx.objectStore('books').add(book);

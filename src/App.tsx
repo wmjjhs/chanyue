@@ -1,15 +1,18 @@
 // 版权所有：波哥
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
-import { BookOpen, Library, SlidersHorizontal, CircleHelp, Plus, ArrowUpRight, ArrowRight, Search, ChevronDown, MoreHorizontal, Upload, FileText, X, ShieldCheck, Leaf, Check, LoaderCircle, Trash2, Pencil, CheckCircle2, Coffee, Smartphone } from 'lucide-react';
-import { Brand, BookCover, Modal, SettingsPanel, Guide } from './components';
+import { BookOpen, Library, SlidersHorizontal, CircleHelp, Plus, ArrowUpRight, ArrowRight, Search, ChevronDown, MoreHorizontal, Upload, FileText, X, ShieldCheck, Leaf, Check, CircleAlert, Headphones, Brain, LoaderCircle, Trash2, Pencil, CheckCircle2, Coffee, Smartphone } from 'lucide-react';
+import { Brand, BookCover, Modal, SettingsPanel, Guide, SaveStatus, SaveStatusContext } from './components';
 import Reader, { type ReadingPosition } from './Reader';
 import { importBook } from './importer';
-import { defaultSettings, progressOf, textLength, updateImportedTypography, type Book, type Settings } from './model';
+import { defaultSettings, readableInk, textLength, updateImportedTypography, validateSettings, type Book, type Settings } from './model';
 import { loadBooks, loadSettings, saveSettings, saveBook, savePosition, deleteBook, saveBookState } from './storage';
-import { effectiveSettings, preferencesFor, validateBookState, type BookState } from './book-state';
+import { activityOf, effectiveSettings, preferencesFor, validateBookState, type BookState } from './book-state';
 import { listenForAndroidBack } from './native-navigation';
 import { Capacitor } from '@capacitor/core';
 import { BackupPanel } from './BackupPanel';
+
+type FailedWrite = { revision: symbol; action: () => Promise<unknown>; message: string; bookId?: string };
+type Notice = { message: string; kind: 'success' | 'error' };
 
 export default function App() {
   const [books, setBooks] = useState<Book[]>([]);
@@ -23,6 +26,8 @@ export default function App() {
   const [newTitle, setNewTitle] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [managing, setManaging] = useState(false);
+  const [manageError, setManageError] = useState('');
+  useEffect(() => setManageError(''), [manageId]);
   const [filter, setFilter] = useState('全部书籍');
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState('recent');
@@ -31,30 +36,56 @@ export default function App() {
   const [importStatus, setImportStatus] = useState('');
   const [importResults, setImportResults] = useState<{ name: string; error?: string; message?: string }[]>([]);
   const [dragging, setDragging] = useState(false);
-  const [toast, setToast] = useState('');
+  const [toast, setToast] = useState<Notice | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const [retry, setRetry] = useState(0);
   const pendingWrites = useRef(new Set<Promise<unknown>>());
-  const failedWrites = useRef(new Map<string, () => Promise<unknown>>());
+  const failedWrites = useRef(new Map<string, FailedWrite>());
   const latestWrites = useRef(new Map<string, symbol>());
-  const trackWrite = useCallback((key: string, action: () => Promise<unknown>, onError: () => void) => {
+  const [saveIssues, setSaveIssues] = useState<string[]>([]), [retryingWrites, setRetryingWrites] = useState(false);
+  const retryInFlight = useRef<Promise<void> | null>(null);
+  const refreshSaveIssues = useCallback(() => setSaveIssues([...failedWrites.current.values()].map(value => value.message)), []);
+  const trackWrite = useCallback((key: string, action: () => Promise<unknown>, message: string, bookId?: string) => {
     const revision = Symbol(); latestWrites.current.set(key, revision);
-    const pending = action().then(() => { if (latestWrites.current.get(key) === revision) failedWrites.current.delete(key); }, () => { if (latestWrites.current.get(key) === revision) { failedWrites.current.set(key, action); onError(); } }).finally(() => pendingWrites.current.delete(pending));
+    const pending = Promise.resolve().then(action).then(() => {
+      if (latestWrites.current.get(key) === revision && failedWrites.current.delete(key)) refreshSaveIssues();
+    }, () => {
+      if (latestWrites.current.get(key) === revision) {
+        failedWrites.current.set(key, { revision, action, message, bookId }); refreshSaveIssues();
+      }
+    }).finally(() => pendingWrites.current.delete(pending));
     pendingWrites.current.add(pending);
-  }, []);
+  }, [refreshSaveIssues]);
+  const retryFailedWrites = useCallback(() => {
+    if (retryInFlight.current) return retryInFlight.current;
+    setRetryingWrites(true);
+    const attempt = (async () => {
+      await Promise.allSettled([...pendingWrites.current]);
+      for (const [key, failed] of [...failedWrites.current]) {
+        if (latestWrites.current.get(key) !== failed.revision) continue;
+        if (failed.bookId && !booksRef.current.some(book => book.id === failed.bookId)) {
+          failedWrites.current.delete(key); continue;
+        }
+        try {
+          await failed.action();
+          if (latestWrites.current.get(key) === failed.revision) failedWrites.current.delete(key);
+        } catch { /* 保留当前失败项，用户可检查空间后再次重试。 */ }
+      }
+      refreshSaveIssues();
+    })().finally(() => { retryInFlight.current = null; setRetryingWrites(false); });
+    retryInFlight.current = attempt;
+    return attempt;
+  }, [refreshSaveIssues]);
   const waitWrites = async () => {
-    await Promise.all([...pendingWrites.current]);
-    for (const [key, action] of failedWrites.current) {
-      try { await action(); failedWrites.current.delete(key); }
-      catch { throw new Error('最近的进度或设置尚未保存，备份操作已暂停。请检查空间后重试。'); }
-    }
+    await retryFailedWrites();
+    if (failedWrites.current.size) throw new Error('最近的进度或设置尚未保存，备份操作已暂停。请检查空间后重试。');
   };
 
-  const notify = useCallback((message: string) => {
-    setToast(message);
+  const notify = useCallback((message: string, kind: Notice['kind'] = 'success') => {
+    setToast({ message, kind });
     if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToast(''), 5000);
+    toastTimer.current = kind === 'success' ? setTimeout(() => setToast(null), 5000) : null;
   }, []);
 
   const replaceBooks = useCallback((next: Book[]) => { booksRef.current = next; setBooks(next); }, []);
@@ -72,16 +103,32 @@ export default function App() {
 
   useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
   useEffect(listenForAndroidBack, []);
+  const darkTheme = readableInk(settings.pageColor) === '#eeeee3';
+  useEffect(() => {
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    const previousMeta = meta?.content, previousBackground = document.body.style.backgroundColor;
+    const previousScheme = document.documentElement.style.colorScheme;
+    if (meta) meta.content = settings.pageColor;
+    document.body.style.backgroundColor = settings.pageColor;
+    document.documentElement.style.colorScheme = darkTheme ? 'dark' : 'light';
+    return () => {
+      if (meta && previousMeta !== undefined) meta.content = previousMeta;
+      document.body.style.backgroundColor = previousBackground;
+      document.documentElement.style.colorScheme = previousScheme;
+    };
+  }, [settings.pageColor, darkTheme]);
 
   const updateBook = useCallback((book: Book) => {
+    const previous = booksRef.current.find(value => value.id === book.id);
+    if (book.completed || book.readingFinished || previous?.completed || previous?.readingFinished) book = { ...book, readingFinished: true };
     replaceBooks(booksRef.current.map(value => value.id === book.id ? book : value));
-    trackWrite(book.id, () => savePosition(book), () => notify('保存失败：浏览器存储空间可能不足，请保留原始书籍文件。'));
-  }, [notify, replaceBooks, trackWrite]);
+    trackWrite(book.id, () => savePosition(book), `《${book.title}》的阅读进度尚未保存，请检查本机空间后重试。`, book.id);
+  }, [replaceBooks, trackWrite]);
 
   const readBook = (book: Book) => {
     const readingPreference = book.readingPreference ?? preferencesFor(settings);
     updateBook({ ...book, readingPreference, lastReadAt: Date.now() });
-    if (!book.readingPreference) trackWrite(`preference:${book.id}`, () => saveBookState(book.id, { readingPreference }), () => notify('本书偏好尚未保存，请检查空间后重试。'));
+    if (!book.readingPreference) trackWrite(`preference:${book.id}`, () => saveBookState(book.id, { readingPreference }), '本书偏好尚未保存，请检查空间后重试。', book.id);
     setReadingId(book.id);
     window.scrollTo(0, 0);
   };
@@ -92,37 +139,50 @@ export default function App() {
     change = validateBookState(change, textLength(book.lines));
     const revision = Symbol(), fields = Object.keys(change) as (keyof BookState)[];
     const keyFor = (field: keyof BookState) => `${field === 'readingPreference' ? 'preference' : field}:${id}`;
-    for (const field of fields) { latestWrites.current.set(keyFor(field), revision); failedWrites.current.delete(keyFor(field)); }
+    for (const field of fields) latestWrites.current.set(keyFor(field), revision);
     if (change.listening) replaceBooks(booksRef.current.map(value => value.id === id ? { ...value, listening: change.listening } : value));
     const pending = saveBookState(id, change).then(saved => {
       const currentFields = fields.filter(field => latestWrites.current.get(keyFor(field)) === revision);
       for (const field of currentFields) failedWrites.current.delete(keyFor(field));
+      refreshSaveIssues();
       const patch = Object.fromEntries(currentFields.map(field => [field, saved[field]]));
       replaceBooks(booksRef.current.map(value => value.id === id ? { ...value, ...patch } : value));
     }, error => {
       if (change.listening && latestWrites.current.get(keyFor('listening')) === revision) {
         const listening = change.listening, key = keyFor('listening');
-        failedWrites.current.set(key, async () => {
-          if (latestWrites.current.get(key) === revision && booksRef.current.some(book => book.id === id)) await saveBookState(id, { listening });
-        });
-        notify('听读位置尚未保存，请检查空间后重试。未保存时会暂停备份。');
+        failedWrites.current.set(key, { revision, bookId: id, message: '听读位置尚未保存，请检查空间后重试。未保存时会暂停备份。', action: () => saveBookState(id, { listening }) });
+        refreshSaveIssues();
       }
+      for (const field of fields) {
+        const key = keyFor(field);
+        const previousFailure = failedWrites.current.get(key);
+        if (field !== 'listening' && previousFailure && latestWrites.current.get(key) === revision) latestWrites.current.set(key, previousFailure.revision);
+      }
+      refreshSaveIssues();
       throw error;
     });
     pendingWrites.current.add(pending);
     try { await pending; } finally { pendingWrites.current.delete(pending); }
-  }, [replaceBooks, notify]);
+  }, [replaceBooks, refreshSaveIssues]);
   const updateSettings = (next: Settings) => {
     const book = booksRef.current.find(book => book.id === readingId);
     if (book) {
       const mode = book.readingPreference?.mode === 'reciting' && next.sentenceMode ? 'reading' : book.readingPreference?.mode ?? 'reading';
       const preference = preferencesFor(next, mode);
       replaceBooks(booksRef.current.map(value => value.id === book.id ? { ...value, readingPreference: preference } : value));
-      trackWrite(`preference:${book.id}`, () => saveBookState(book.id, { readingPreference: preference }), () => notify('本书偏好尚未保存，请检查空间后重试。'));
+      trackWrite(`preference:${book.id}`, () => saveBookState(book.id, { readingPreference: preference }), '本书偏好尚未保存，请检查空间后重试。', book.id);
       next = { ...next, fontSize: settings.fontSize, speed: settings.speed, sentenceMode: settings.sentenceMode };
     }
     setSettings(next);
-    trackWrite('settings', () => saveSettings(next), () => notify('本次设置已生效，但未能保存到本机，下次打开可能需要重新设置。'));
+    trackWrite('settings', () => saveSettings(next), '本次设置已生效，但未能保存到本机，请检查空间后重试。');
+  };
+  const updateQuickSettings = (change: Partial<Pick<Settings, 'speed' | 'fontSize'>>) => {
+    const book = booksRef.current.find(value => value.id === readingId);
+    if (!book) return;
+    const next = validateSettings({ ...effectiveSettings(settings, book), ...change });
+    const readingPreference = preferencesFor(next, book.readingPreference?.mode ?? 'reading');
+    replaceBooks(booksRef.current.map(value => value.id === book.id ? { ...value, readingPreference } : value));
+    trackWrite(`preference:${book.id}`, () => saveBookState(book.id, { readingPreference }), '本书字号或速度尚未保存，请检查空间后重试。', book.id);
   };
 
   const importFiles = async (files: File[]) => {
@@ -170,14 +230,15 @@ export default function App() {
   const currentSettings = useMemo(() => effectiveSettings(settings, current), [settings, current?.readingPreference]);
   const managed = books.find(book => book.id === manageId);
   const continuing = [...books].sort((a, b) => b.lastReadAt - a.lastReadAt || a.createdAt - b.createdAt)[0];
+  const activities = useMemo(() => new Map(books.map(book => [book.id, activityOf(book)])), [books]);
+  const continuingActivity = continuing ? activities.get(continuing.id)! : null;
   const filtered = books.filter(book =>
-    (filter === '全部书籍' || (filter === '正在读' && book.lastReadAt > 0 && !book.completed) || (filter === '已读完' && book.completed)) &&
+    (filter === '全部书籍' || (filter === '进行中' && book.lastReadAt > 0 && !activities.get(book.id)!.finished) || (filter === '已完成' && activities.get(book.id)!.finished)) &&
     `${book.title} ${book.author}`.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))
     .sort((a, b) => sort === 'name' ? a.title.localeCompare(b.title, 'zh-CN') : sort === 'added' ? b.createdAt - a.createdAt : b.lastReadAt - a.lastReadAt || a.createdAt - b.createdAt);
-  const progress = continuing ? progressOf(continuing) : 0;
 
-  return <>
-    {current ? <Reader key={current.id} book={current} settings={currentSettings} onBookState={change => updateBookState(current.id, change)} onBack={() => setReadingId(null)} onSettings={() => setPanel('settings')} blocked={panel !== null}
+  return <SaveStatusContext.Provider value={{ messages: saveIssues, retrying: retryingWrites, retry: () => { void retryFailedWrites(); } }}><div className="app-root" data-theme={darkTheme ? 'dark' : 'light'} style={{ background: settings.pageColor }}>
+    {current ? <Reader key={current.id} book={current} settings={currentSettings} onQuickSettings={updateQuickSettings} onBookState={change => updateBookState(current.id, change)} onBack={() => setReadingId(null)} onSettings={() => setPanel('settings')} blocked={panel !== null}
       onProgress={(position: ReadingPosition) => {
         const stored = booksRef.current.find(book => book.id === current.id);
         if (stored) updateBook({ ...stored, ...position, lastReadAt: Date.now() });
@@ -200,25 +261,29 @@ export default function App() {
         <header className="topbar"><div className="breadcrumb"><Library size={16} /><span>我的空间</span><span>/</span><strong>我的书架</strong></div><div className="mobile-brand"><Brand compact /></div>
           <div className="topbar-right"><span className="today"><span className="status-dot" />今日，也宜读书</span><button className="topbar-help icon-button" aria-label="使用指南" onClick={() => setPanel('guide')}><CircleHelp size={19} /></button><button className="avatar" aria-label="阅读设置" onClick={() => setPanel('settings')}>阅</button></div>
         </header>
+        <SaveStatus global />
         <main className="library-main">
           <section className="welcome"><div><span className="eyebrow">A QUIET MOMENT, A GOOD BOOK</span><h1>把时间，留给阅读<span>。</span></h1><p>屏息喧嚣，回到文字里。每一行，都是一处风景。</p></div><button className="primary-button import-top" onClick={openImport} disabled={storageError || loading}><Plus size={18} />导入书籍</button></section>
           {storageError ? <div className="storage-error"><ShieldCheck size={28} /><h2>暂时无法打开本地书库</h2><p>请检查本机存储空间；网页端还需允许网站存储并退出无痕模式。现有数据不会被主动删除。</p><button className="primary-button" onClick={() => setRetry(value => value + 1)}>重试</button></div> : loading ? <div className="loading-state"><LoaderCircle className="spinning" />正在整理你的书架…</div> : <>
-            <section className="continue-card" aria-label="继续阅读">
-              <div className="continue-content"><span className="continue-eyebrow"><span />{continuing?.lastReadAt ? '此刻，继续阅读' : '从这一行，开始静下来'}</span><h2>{continuing?.title ?? '下一本好书，等你翻开'}</h2><p>{continuing ? continuing.author : '导入喜欢的文字，拥有自己的宁静角落。'}</p>
-                {continuing && <div className="continue-progress"><div className="progress-track"><i style={{ width: `${progress}%` }} /></div><span>{progress > 0 ? `已读 ${progress}%` : '等待开启'}</span><span className="progress-detail">约 {textLength(continuing.lines)} 字</span></div>}
-                <button className="primary-button continue-button" onClick={() => continuing ? readBook(continuing) : openImport()}><BookOpen size={17} />{continuing?.lastReadAt ? '继续阅读' : continuing ? '开启阅读' : '导入第一本书'}<ArrowRight size={17} /></button>
+            <section className="continue-card" aria-label="上次活动">
+              <div className="continue-content"><span className="continue-eyebrow"><span />{continuing?.lastReadAt ? `上次在${continuingActivity?.label}` : '从这一行，开始静下来'}</span><h2>{continuing?.title ?? '下一本好书，等你翻开'}</h2><p>{continuing ? continuing.author : '导入喜欢的文字，拥有自己的宁静角落。'}</p>
+                {continuingActivity && <div className="continue-activity" data-mode={continuingActivity.mode}><p>{continuingActivity.detail}</p>{continuingActivity.progress !== null && <div className="progress-track"><i style={{ width: `${continuingActivity.progress}%` }} /></div>}</div>}
+                <button className="primary-button continue-button" onClick={() => continuing ? readBook(continuing) : openImport()}>{continuingActivity?.mode === 'listening' ? <Headphones size={17} /> : continuingActivity?.mode === 'practice' ? <Brain size={17} /> : <BookOpen size={17} />}{continuingActivity?.action ?? '导入第一本书'}<ArrowRight size={17} /></button>
               </div>
               <div className="hero-art" aria-hidden="true"><div className="zen-ring ring-one" /><div className="zen-ring ring-two" /><div className="zen-ring ring-three" /><div className="hero-vertical">一行文字<br />一念清欢</div>{continuing && <div className="hero-book"><BookCover book={continuing} /></div>}<div className="hero-caption">慢一点，读深一点。</div><span className="art-leaf leaf-one" /><span className="art-leaf leaf-two" /></div>
             </section>
             <section className="bookshelf" aria-labelledby="shelf-title">
               <div className="shelf-heading"><div><h2 id="shelf-title">我的书架</h2><span>{books.length} 本藏书</span></div><div className="shelf-controls"><div className="search-box"><Search size={16} /><input aria-label="搜索书籍" placeholder="寻找一本书…" value={search} onChange={event => setSearch(event.target.value)} />{search && <button aria-label="清除搜索" onClick={() => setSearch('')}><X size={14} /></button>}</div><label className="sort-select"><span className="sr-only">书架排序</span><select value={sort} onChange={event => setSort(event.target.value)}><option value="recent">最近阅读</option><option value="added">最近添加</option><option value="name">书名排序</option></select><ChevronDown size={14} /></label></div></div>
-              <div className="shelf-tabs" role="tablist" aria-label="阅读状态">{['全部书籍', '正在读', '已读完'].map(label => <button key={label} role="tab" aria-selected={filter === label} onClick={() => setFilter(label)}>{label}{label === '全部书籍' && <span>{books.length}</span>}</button>)}</div>
+              <div className="shelf-tabs" role="tablist" aria-label="阅读状态">{['全部书籍', '进行中', '已完成'].map(label => <button key={label} role="tab" aria-selected={filter === label} onClick={() => setFilter(label)}>{label}{label === '全部书籍' && <span>{books.length}</span>}</button>)}</div>
               <div className="book-grid" role="tabpanel" aria-label={filter}>
-                {filtered.map(book => <article className="book-card" key={book.id}>
-                  <button className={`book-cover-area tone-${book.cover % 6}`} onClick={() => readBook(book)} aria-label={`阅读《${book.title}》`}><BookCover book={book} /><span className="cover-open"><BookOpen size={16} />静心阅读<ArrowUpRight size={16} /></span><span className="format-badge">{book.format === 'WORD' ? 'DOCX' : book.format}</span></button>
-                  <div className="book-info"><div className="book-title-row"><button className="book-title" onClick={() => readBook(book)} title={book.title}>{book.title}</button><button className="book-menu icon-button" aria-label={`管理《${book.title}》`} onClick={() => { setManageId(book.id); setNewTitle(book.title); setConfirmDelete(false); }}><MoreHorizontal size={18} /></button></div><p>{book.author}</p><div className="book-progress-row"><span className={book.completed ? 'finished' : book.lastReadAt ? 'in-progress' : ''}>{book.completed ? <><CheckCircle2 size={12} />已读完</> : book.lastReadAt ? `已读 ${progressOf(book)}%` : '未开始'}</span><span>约 {textLength(book.lines)} 字</span></div><div className="book-progress"><i style={{ width: `${progressOf(book)}%` }} /></div></div>
-                </article>)}
-                {!filtered.length && (search || filter !== '全部书籍') ? <div className="empty-state"><Search size={30} strokeWidth={1.2} /><h3>{search ? '还没有找到这本书' : filter === '正在读' ? '故事，等待你的开始' : '慢慢读，不必急着读完'}</h3><p>{search ? '换个关键词，或把它带进书架。' : '阅读状态会随你的进度自动更新。'}</p><button className="text-button" onClick={() => { setSearch(''); setFilter('全部书籍'); }}>查看全部书籍 <ArrowRight size={15} /></button></div> : <button className="add-book-card" onClick={openImport}><span className="add-circle"><Plus size={27} strokeWidth={1.2} /></span><strong>带一本书进来</strong><p>给心灵，添一处风景</p><span className="supported-formats">TXT <i /> WORD <i /> PDF</span><span className="add-book-bottom">点击导入本地文件 <ArrowUpRight size={13} /></span></button>}
+                {filtered.map(book => {
+                  const activity = activities.get(book.id)!;
+                  return <article className="book-card" key={book.id} data-mode={activity.mode}>
+                    <button className={`book-cover-area tone-${book.cover % 6}`} onClick={() => readBook(book)} aria-label={`阅读《${book.title}》`}><BookCover book={book} /><span className="cover-open"><BookOpen size={16} />{activity.action}<ArrowUpRight size={16} /></span><span className="format-badge">{book.format === 'WORD' ? 'DOCX' : book.format}</span></button>
+                    <div className="book-info"><div className="book-title-row"><button className="book-title" onClick={() => readBook(book)} title={book.title}>{book.title}</button><button className="book-menu icon-button" aria-label={`管理《${book.title}》`} onClick={() => { setManageId(book.id); setNewTitle(book.title); setConfirmDelete(false); }}><MoreHorizontal size={18} /></button></div><p>{book.author}</p><div className="book-progress-row"><span className={activity.finished ? 'finished' : book.lastReadAt ? 'in-progress' : ''}>{activity.finished && <CheckCircle2 size={12} />}{activity.finished ? activity.mode === 'listening' ? '已听完' : '已读完' : activity.label}</span><span>约 {textLength(book.lines)} 字</span></div><p className="book-activity-detail">{activity.detail}</p>{activity.progress !== null && <div className="book-progress"><i style={{ width: `${activity.progress}%` }} /></div>}</div>
+                  </article>;
+                })}
+                {!filtered.length && (search || filter !== '全部书籍') ? <div className="empty-state"><Search size={30} strokeWidth={1.2} /><h3>{search ? '还没有找到这本书' : filter === '进行中' ? '故事，等待你的开始' : '慢慢读，不必急着读完'}</h3><p>{search ? '换个关键词，或把它带进书架。' : '阅读状态会随你的进度自动更新。'}</p><button className="text-button" onClick={() => { setSearch(''); setFilter('全部书籍'); }}>查看全部书籍 <ArrowRight size={15} /></button></div> : <button className="add-book-card" onClick={openImport}><span className="add-circle"><Plus size={27} strokeWidth={1.2} /></span><strong>带一本书进来</strong><p>给心灵，添一处风景</p><span className="supported-formats">TXT <i /> WORD <i /> PDF</span><span className="add-book-bottom">点击导入本地文件 <ArrowUpRight size={13} /></span></button>}
               </div>
             </section>
             <div className="reading-note"><div className="note-icon"><Coffee size={23} strokeWidth={1.2} /></div><div><h3>不必读得很快，只需读得自在。</h3><p>多行文字，逐字光标。保留段落或紧凑排列，让每一字都跟得上。</p></div><button className="text-button" onClick={() => setPanel('settings')}>调整我的节奏 <ArrowRight size={16} /></button></div>
@@ -247,21 +312,28 @@ export default function App() {
       <button className="primary-button full-width" disabled={busy} onClick={() => setPanel(null)}>{busy ? '正在导入…' : importResults.some(result => !result.error) ? '回书架，开始阅读' : '完成'}</button>
     </Modal>}
     {managed && <Modal title="管理这本书" eyebrow="BOOK DETAILS / 书籍管理" onClose={() => { if (!managing) setManageId(null); }} className="manage-modal">
-      <div className="manage-summary"><BookCover book={managed} small /><div><h3>{managed.title}</h3><p>{managed.format} · 约 {textLength(managed.lines)} 字</p><span>{managed.sample ? '禅阅原创示例，可自由移除' : `导入于 ${new Date(managed.createdAt).toLocaleDateString('zh-CN')}`}</span><span>已读 {progressOf(managed)}%</span></div></div>
+      <div className="manage-summary"><BookCover book={managed} small /><div><h3>{managed.title}</h3><p>{managed.format} · 约 {textLength(managed.lines)} 字</p><span>{managed.sample ? '禅阅原创示例，可自由移除' : `导入于 ${new Date(managed.createdAt).toLocaleDateString('zh-CN')}`}</span><span>{activities.get(managed.id)?.detail}</span></div></div>
+      {manageError && <p className="error-note" role="alert">{manageError}</p>}
       <form onSubmit={async event => {
-        event.preventDefault(); if (!newTitle.trim()) return; setManaging(true);
+        event.preventDefault(); if (!newTitle.trim()) return; setManaging(true); setManageError('');
         const renamed = { ...managed, title: newTitle.trim() };
         try { await saveBook(renamed); replaceBooks(booksRef.current.map(book => book.id === renamed.id ? renamed : book)); setManageId(null); notify('书名已更新'); }
-        catch { notify('保存失败，请检查浏览器存储空间。'); } finally { setManaging(false); }
+        catch { setManageError('书名尚未保存，请检查本机空间后重新点击“保存书名”。输入内容仍保留。'); } finally { setManaging(false); }
       }}><label className="input-label" htmlFor="rename-book">书籍名称</label><input className="text-input" id="rename-book" value={newTitle} onChange={event => setNewTitle(event.target.value)} required maxLength={150} />
         <button className="primary-button full-width" type="submit" disabled={managing || !newTitle.trim()}><Pencil size={16} />保存书名</button>
       </form>
       <div className="delete-area">{confirmDelete ? <><p>确定移除《{managed.title}》？本地书籍、阅读进度、书签与摘录将被删除，原始文件不受影响。</p><div><button className="text-button" disabled={managing} onClick={() => setConfirmDelete(false)}>再想想</button><button className="danger-button" disabled={managing} onClick={async () => {
-        setManaging(true);
-        try { await deleteBook(managed.id); replaceBooks(booksRef.current.filter(book => book.id !== managed.id)); setManageId(null); notify('已从书架移除'); }
-        catch { notify('移除失败，请稍后重试。'); } finally { setManaging(false); }
+        setManaging(true); setManageError('');
+        try {
+          await deleteBook(managed.id);
+          replaceBooks(booksRef.current.filter(book => book.id !== managed.id));
+          for (const key of latestWrites.current.keys()) if (key === managed.id || key.endsWith(`:${managed.id}`)) {
+            latestWrites.current.delete(key); failedWrites.current.delete(key);
+          }
+          refreshSaveIssues(); setManageId(null); notify('已从书架移除');
+        } catch { setManageError('移除未完成，原始文件不受影响。请检查本机空间后再次点击“确认移除”。'); } finally { setManaging(false); }
       }}>确认移除</button></div></> : <button className="text-button danger-text" disabled={managing} onClick={() => setConfirmDelete(true)}><Trash2 size={16} />从书架移除</button>}</div>
     </Modal>}
-    {toast && <div className="toast" role="status"><Check size={17} /><span>{toast}</span><button aria-label="关闭提示" onClick={() => setToast('')}><X size={16} /></button></div>}
-  </>;
+    {toast && <div className={`toast toast-${toast.kind}`} role={toast.kind === 'error' ? 'alert' : 'status'}>{toast.kind === 'error' ? <CircleAlert size={17} /> : <Check size={17} />}<span>{toast.message}</span><button aria-label="关闭提示" onClick={() => setToast(null)}><X size={16} /></button></div>}
+    </div></SaveStatusContext.Provider>;
 }

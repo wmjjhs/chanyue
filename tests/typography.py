@@ -96,7 +96,7 @@ def assert_import_typography(page, label):
         page.get_by_role('button', name='阅读设置', exact=True).click()
         page.get_by_role('button', name=mode, exact=True).click()
         page.locator('#font-size').fill('24')
-        page.get_by_role('button', name='划线留痕', exact=True).click()
+        page.get_by_role('button', name='留痕', exact=True).click()
         page.get_by_role('button', name='完成设置').click()
         geometry(page)
         assert abs(float(page.locator('.reading-band').get_attribute('data-source')) - source) < .01

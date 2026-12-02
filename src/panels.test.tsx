@@ -113,7 +113,7 @@ describe('通用展示组件', () => {
     await click('.theme-options button:nth-child(2)');
     await click('button[aria-label="紧凑排列"]');
     await setValue('#max-lines', '12');
-    await click('button[aria-label="划线留痕"]');
+    await click('button[aria-label="留痕"]');
     await setValue('#cursor-thickness', '3');
     await setValue('#reading-speed', '300');
     await setValue('#speech-rules', '般若=波惹');
@@ -127,7 +127,7 @@ describe('通用展示组件', () => {
     await render(<SettingsPanel settings={{ ...defaultSettings, speechEngine: 'neural', speechVoice: 'missing', cursorMode: 'trail', ambientEnabled: false }} onChange={() => {}} onClose={() => {}} bookSpecific />);
     expect(container.textContent).toContain('此设备不可用');
     expect(container.textContent).toContain('当前安装包未提供');
-    await click('button[aria-label="指读"]');
+    await click('button[aria-label="跟随"]');
     await click('.settings-modal button.text-button');
     await setValue('#ambient-enabled', 'true', 'change');
   });
@@ -193,15 +193,166 @@ describe('背诵面板', () => {
   const book = { ...sampleBooks[0], contents: [] };
   const base = { book, source: 0, settings: defaultSettings, onClose: () => {}, onSave: async () => {} };
 
-  it('渲染练习分段并支持切换遮字、揭示与导航', async () => {
+  it('正文和设置位于独立中间区，提示、导航和结束操作都在底部', async () => {
     await render(<RecitationPanel {...base} />);
-    expect(container.querySelector('.practice-text')).toBeTruthy();
+    expect(container.querySelector('.recitation-modal > .practice-body .practice-text')).toBeTruthy();
+    expect(container.querySelector('.recitation-modal > .practice-footer .practice-navigation')).toBeTruthy();
+    expect(container.querySelector('.practice-body .practice-footer')).toBeNull();
+    expect(container.querySelector('.practice-footer .practice-reveal').disabled).toBe(true);
+    expect(container.querySelector('.practice-footer button.primary-button.full-width')).toBeTruthy();
     await click('.practice-levels button:nth-child(2)');
     await click('.practice-sentence');
     await setValue('select[aria-label="练习分段"]', 'sentence', 'change');
     await setValue('select[aria-label="练习段数"]', '2', 'change');
     await click('.practice-navigation button:last-child');
     await click('.recitation-modal button.primary-button.full-width');
+  });
+
+  it('部分遮字默认折叠，按需预设及自定义，完成后保留参数并恢复调整按钮焦点', async () => {
+    const onSave = vi.fn(async () => {});
+    const partialBook = { ...book, lines: ['甲乙丙丁戊己。', '庚辛壬癸子丑。', '寅卯辰巳午未。'] };
+    await render(<RecitationPanel {...base} book={partialBook} onSave={onSave} />);
+    expect(container.querySelector('.practice-mask-options')).toBeNull();
+    await click('.practice-levels button:nth-child(2)');
+    expect(container.querySelector('.practice-mask-options')).toBeNull();
+    expect(container.querySelector('.practice-mask-summary').textContent).toBe('留1字 · 遮1字调整遮字');
+    expect(container.querySelector('.practice-mask-toggle').getAttribute('aria-expanded')).toBe('false');
+    await click('.practice-mask-toggle');
+    expect(container.querySelector('.practice-mask-toggle').getAttribute('aria-expanded')).toBe('true');
+    expect(container.querySelector('.practice-mask-options').id).toBe(container.querySelector('.practice-mask-toggle').getAttribute('aria-controls'));
+    expect(container.querySelector('button[aria-label="均衡：留1字，遮1字"]').getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('.practice-text').textContent).toBe('甲＿丙＿戊＿。');
+    await click('button[aria-label="轻松：留2字，遮1字"]');
+    expect(container.querySelector('.practice-text').textContent).toBe('甲乙＿丁戊＿。');
+    expect(onSave.mock.lastCall[0].partialMask).toEqual({ visible: 2, hidden: 1 });
+    await click('button[aria-label="挑战：留1字，遮2字"]');
+    expect(container.querySelector('.practice-text').textContent).toBe('甲＿＿丁＿＿。');
+    await setValue('select[aria-label="每次保留字数"]', '2', 'change');
+    expect(container.querySelector('.practice-mask-presets [aria-pressed="true"]')).toBeNull();
+    expect(container.querySelector('.practice-text').textContent).toBe('甲乙＿＿戊己。');
+    expect(container.querySelector('.practice-mask-example').textContent).toContain('留2字，再遮2字');
+    expect(container.querySelector('.practice-mask-example p').textContent.startsWith('清风＿＿山间，')).toBe(true);
+    const savedCount = onSave.mock.calls.length;
+    await click('.practice-mask-done');
+    expect(container.querySelector('.practice-mask-options')).toBeNull();
+    expect(container.querySelector('.practice-mask-summary').textContent).toBe('留2字 · 遮2字调整遮字');
+    expect(document.activeElement).toBe(container.querySelector('.practice-mask-toggle'));
+    await click('.practice-sentence');
+    expect(container.querySelector('.practice-text').textContent).toBe(partialBook.lines[0]);
+    await click('.practice-sentence');
+    expect(container.querySelector('.practice-text').textContent).toBe('甲乙＿＿戊己。');
+    expect(onSave).toHaveBeenCalledTimes(savedCount);
+    await click('.practice-levels button:nth-child(3)');
+    expect(container.querySelector('.practice-mask-options')).toBeNull();
+    await click('.practice-levels button:nth-child(2)');
+    expect(container.querySelector('.practice-mask-options')).toBeNull();
+    await click('.practice-mask-toggle');
+    expect(container.querySelector('select[aria-label="每次保留字数"]').value).toBe('2');
+    expect(container.querySelector('select[aria-label="每次遮住字数"]').value).toBe('2');
+    await setValue('select[aria-label="每次遮住字数"]', '3', 'change');
+    expect(container.querySelector('.practice-text').textContent).toBe('甲乙＿＿＿己。');
+    await setValue('select[aria-label="练习分段"]', 'sentence', 'change');
+    await click('.practice-navigation button:last-child');
+    await click('.practice-navigation button:nth-child(2)');
+    const saved = onSave.mock.lastCall[0];
+    expect(saved).toMatchObject({ partialMask: { visible: 2, hidden: 3 }, unit: 'sentence', span: 2 });
+    await render(<RecitationPanel key="reopened" {...base} book={{ ...partialBook, practice: saved }} onSave={onSave} />);
+    expect(container.querySelector('.practice-mask-options')).toBeNull();
+    expect(container.querySelector('.practice-mask-summary').textContent).toBe('留2字 · 遮3字调整遮字');
+    await click('.practice-mask-toggle');
+    expect(container.querySelector('select[aria-label="每次保留字数"]').value).toBe('2');
+    expect(container.querySelector('select[aria-label="每次遮住字数"]').value).toBe('3');
+    expect(container.querySelectorAll('.practice-sentence')).toHaveLength(2);
+    expect(partialBook.practice).toBeUndefined();
+  });
+
+  it('底部提示与点击正文共用临时揭示，多句段落逐句留首且不写入练习', async () => {
+    const onSave = vi.fn(async () => {});
+    const lines = ['甲乙丙。丁戊己！', '庚辛壬。癸子丑。'];
+    await render(<RecitationPanel {...base} book={{ ...book, lines, practice: { source: 0, span: 2, mask: 'cue', unit: 'paragraph' } }} onSave={onSave} />);
+    expect(container.querySelector('.practice-text').textContent).toBe('甲乙＿。丁戊＿！庚辛＿。癸子＿。');
+    await click('.practice-reveal');
+    expect(container.querySelector('.practice-reveal').textContent).toBe('收起提示');
+    expect(container.querySelector('.practice-reveal').getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('.practice-sentence').textContent).toBe(lines[0]);
+    await click('.practice-reveal');
+    await click('.practice-sentence:nth-child(2)');
+    expect(container.querySelector('.practice-sentence:nth-child(2)').textContent).toBe(lines[1]);
+    await click('.practice-reveal');
+    expect(container.querySelector('.practice-sentence:nth-child(2)').textContent).toBe('庚辛＿。癸子＿。');
+    expect(container.querySelector('.practice-reveal').textContent).toBe('提示本段');
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it('恢复原练习位置，参数调整保留滚动位置，切段和改范围回到顶部并收起提示', async () => {
+    const onSave = vi.fn(async () => {}), lines = ['甲乙丙。', '丁戊己。', '庚辛壬。'];
+    const practice = { source: 5, span: 1, mask: 'partial', unit: 'paragraph', partialMask: { visible: 2, hidden: 1 } };
+    await render(<RecitationPanel {...base} book={{ ...book, lines, practice }} source={0} onSave={onSave} />);
+    expect(container.querySelector('.practice-text').textContent).toBe('丁戊＿。');
+    const body = container.querySelector('.practice-body');
+    await click('.practice-mask-toggle');
+    body.scrollTop = 120;
+    await setValue('select[aria-label="每次遮住字数"]', '2', 'change');
+    expect(body.scrollTop).toBe(120);
+    expect(onSave).toHaveBeenLastCalledWith({ ...practice, partialMask: { visible: 2, hidden: 2 } });
+    await click('.practice-mask-done');
+    await click('.practice-reveal');
+    await click('.practice-navigation button:last-child');
+    expect(body.scrollTop).toBe(0);
+    expect(container.querySelector('.practice-reveal').textContent).toBe('提示本段');
+    expect(onSave.mock.lastCall[0]).toMatchObject({ source: 10, partialMask: { visible: 2, hidden: 2 } });
+    body.scrollTop = 80;
+    await click('.practice-navigation button:first-child');
+    expect(body.scrollTop).toBe(0);
+    body.scrollTop = 90;
+    await setValue('select[aria-label="练习段数"]', '2', 'change');
+    expect(body.scrollTop).toBe(0);
+    expect(lines).toEqual(['甲乙丙。', '丁戊己。', '庚辛壬。']);
+    expect(practice.source).toBe(5);
+  });
+
+  it('遮字参数写入失败保留新效果，完成调整不绕过返回保护且重试同一配置', async () => {
+    const onSave = vi.fn(async () => {}), onClose = vi.fn();
+    const practice = { source: 0, span: 1, mask: 'partial', unit: 'paragraph', partialMask: { visible: 2, hidden: 1 } };
+    await render(<RecitationPanel {...base} book={{ ...book, practice }} onSave={onSave} onClose={onClose} />);
+    await click('.practice-mask-toggle');
+    onSave.mockRejectedValueOnce(new Error('写入失败'));
+    await click('button[aria-label="挑战：留1字，遮2字"]');
+    expect(container.querySelector('[role="alert"]').textContent).toContain('尚未保存');
+    expect(container.querySelector('select[aria-label="每次遮住字数"]').value).toBe('2');
+    expect(container.querySelector('.practice-mask-example').textContent).toContain('留1字，再遮2字');
+    await click('.practice-mask-done');
+    expect(container.querySelector('.practice-mask-summary').textContent).toBe('留1字 · 遮2字调整遮字');
+    expect(container.querySelector('.practice-footer .primary-button').disabled).toBe(true);
+    await click('button[aria-label="关闭弹窗"]');
+    await act(async () => { container.querySelector('dialog').dispatchEvent(new Event('cancel', { bubbles: true, cancelable: true })); });
+    expect(onClose).not.toHaveBeenCalled();
+    await click('.tools-discard .secondary-button');
+    expect(onSave).toHaveBeenLastCalledWith({ ...practice, partialMask: { visible: 1, hidden: 2 } });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    await click('.recitation-modal button.primary-button.full-width');
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(practice.partialMask).toEqual({ visible: 2, hidden: 1 });
+  });
+
+  it('保存中也能完成调整，但导航和关闭等待写入结束', async () => {
+    let resolveSave;
+    const onSave = vi.fn(() => new Promise(resolve => { resolveSave = resolve; })), onClose = vi.fn();
+    const practice = { source: 0, span: 1, mask: 'partial', unit: 'paragraph' };
+    await render(<RecitationPanel {...base} book={{ ...book, practice }} onSave={onSave} onClose={onClose} />);
+    await click('.practice-mask-toggle');
+    await click('button[aria-label="轻松：留2字，遮1字"]');
+    expect(container.querySelector('.practice-mask-done').disabled).toBe(false);
+    await click('.practice-mask-done');
+    expect(container.querySelector('.practice-mask-options')).toBeNull();
+    expect(container.querySelector('.practice-navigation button:last-child').disabled).toBe(true);
+    expect(container.querySelector('.practice-footer .primary-button').disabled).toBe(true);
+    await click('button[aria-label="关闭弹窗"]');
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => { resolveSave(); });
+    expect(container.querySelector('.practice-footer .primary-button').disabled).toBe(false);
+    await click('.practice-footer .primary-button');
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it('保存失败保留记录，可重试或放弃关闭', async () => {

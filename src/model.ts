@@ -20,6 +20,7 @@ export type Book = {
   readingPreference?: ReadingPreference;
   listening?: ListeningState;
   completed: boolean;
+  readingFinished?: boolean;
   createdAt: number;
   lastReadAt: number;
   cover: number;

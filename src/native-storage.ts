@@ -7,7 +7,7 @@ import { sampleBooks } from './samples';
 import { changeNotes, validateNotes, validateContents, type NoteChange } from './reading-tools';
 import { createBackup, validateBackup, validateLocalEntries, planRestore, type Backup, type RestoreResult, type BackupEntry } from './backup';
 import { makeId } from './model';
-import { validateBookState, type BookState } from './book-state';
+import { readingHistoryOf, validateBookState, type BookState } from './book-state';
 
 const directory = Directory.Library;
 const root = 'Chanyue/books';
@@ -26,6 +26,7 @@ const pathFor = (id: string) => {
 const positionKey = (id: string) => `chanyue-position:${id}`;
 // 正文长度只随导入/替换变化。缓存后听书每句保存位置无需重新读取并解析整本书。
 const bookLengths = new Map<string, number>();
+const bookReadingHistory = new Map<string, Pick<Book, 'completed' | 'readingFinished'>>();
 
 function parseBook(data: string, id: string): Book {
   const value: unknown = JSON.parse(data);
@@ -36,15 +37,17 @@ function parseBook(data: string, id: string): Book {
     book.lines.some(line => typeof line !== 'string') || !Number.isFinite(book.createdAt) || !Number.isInteger(book.cover)) {
     throw new Error('书籍数据已损坏。');
   }
-  const length = textLength(book.lines);
+  const length = textLength(book.lines), state = validateBookState(book, length);
   bookLengths.set(id, length);
-  return { ...book, ...validateBookState(book, length), typography: validateTypography(book.typography, length), contents: validateContents(book.contents, length) };
+  bookReadingHistory.set(id, { completed: book.completed, ...readingHistoryOf(book) });
+  return { ...book, ...state, typography: validateTypography(book.typography, length), contents: validateContents(book.contents, length) };
 }
 
 function mergePosition(book: Book, position: Partial<Book>): Book {
   return {
     ...book,
     ...validateBookState({ ...book, ...position }, textLength(book.lines)),
+    ...readingHistoryOf(book, position),
     line: Number.isInteger(position.line) ? Math.max(0, Math.min(book.lines.length - 1, position.line!)) : 0,
     offset: typeof position.offset === 'number' && Number.isFinite(position.offset) ? Math.max(0, Math.min(1, position.offset)) : null,
     character: typeof position.character === 'number' && Number.isFinite(position.character) ? Math.max(0, position.character) : undefined,
@@ -56,6 +59,7 @@ function mergePosition(book: Book, position: Partial<Book>): Book {
 async function writeBook(book: Book) {
   await Filesystem.writeFile({ directory, path: pathFor(book.id), data: JSON.stringify(book), encoding: Encoding.UTF8, recursive: true });
   bookLengths.set(book.id, textLength(book.lines));
+  bookReadingHistory.set(book.id, { completed: book.completed, ...readingHistoryOf(book) });
 }
 
 async function readLibrary(): Promise<Book[]> {
@@ -112,7 +116,7 @@ export function exportNativeBackup(): Promise<Backup> { return serial(async () =
 export function restoreNativeBackup(value: Backup): Promise<RestoreResult> {
   const backup = validateBackup(value);
   return serial(async () => {
-    const current = validateLocalEntries(await readEntries()), { additions, skipped } = planRestore(current, backup.books);
+    const current = validateLocalEntries(await readEntries()), { additions, skipped } = planRestore(current, validateLocalEntries(backup.books.map(entry => ({ ...entry, book: { ...entry.book, ...readingHistoryOf(entry.book) } }))));
     const result = { added: 0, skipped, failed: 0 };
     const names = new Set((await Filesystem.readdir({ directory, path: root })).files.map(file => file.name));
     for (const entry of additions) {
@@ -139,27 +143,35 @@ export function restoreNativeBackup(value: Backup): Promise<RestoreResult> {
 }
 
 export function saveNativeBook(book: Book) {
-  return serial(() => writeBook(book));
+  return serial(async () => {
+    pathFor(book.id);
+    const saved = (await Preferences.get({ key: positionKey(book.id) })).value;
+    await writeBook({ ...book, ...readingHistoryOf(bookReadingHistory.get(book.id), saved ? JSON.parse(saved) : undefined, book) });
+  });
 }
 
-export function saveNativePosition({ id, line, offset, character, completed, lastReadAt }: Book) {
+export function saveNativePosition(book: Book) {
+  const { id, line, offset, character, completed, lastReadAt } = book;
   pathFor(id);
   return serial(async () => {
-    const previous = (await Preferences.get({ key: positionKey(id) })).value;
-    await Preferences.set({ key: positionKey(id), value: JSON.stringify({ ...(previous ? JSON.parse(previous) : {}), line, offset, character, completed, lastReadAt }) });
+    const saved = (await Preferences.get({ key: positionKey(id) })).value;
+    const previous: Partial<Book> | undefined = saved ? JSON.parse(saved) : undefined;
+    const stored = bookReadingHistory.get(id) ?? await readNoteBook(id);
+    await Preferences.set({ key: positionKey(id), value: JSON.stringify({ ...previous, line, offset, character, completed, lastReadAt, ...readingHistoryOf(stored, previous, book) }) });
   });
 }
 export function saveNativeBookState(id: string, change: BookState): Promise<BookState> {
   pathFor(id);
   return serial(async () => {
     const saved = (await Preferences.get({ key: positionKey(id) })).value;
-    const previous: Record<string, unknown> | null = saved ? JSON.parse(saved) : null;
+    const previous: Partial<Book> | null = saved ? JSON.parse(saved) : null;
     // 已有位置记录时不再读整本正文：听书每句都要保存一次，读大书会在句间造成明显等待。
     const book = previous !== null && bookLengths.has(id) ? null : await readNoteBook(id);
     const length = bookLengths.get(id) ?? (book ? textLength(book.lines) : 0);
-    const base = (book ?? previous ?? {}) as Record<string, unknown>;
-    const state = { ...validateBookState({ ...base, ...(previous ?? {}) }, length), ...validateBookState(change, length) };
-    await Preferences.set({ key: positionKey(id), value: JSON.stringify({ ...(previous ?? {}), ...state }) });
+    const base = book ?? previous ?? {};
+    const state = { ...validateBookState({ ...base, ...(previous ?? {}) }, length), ...validateBookState(change, length), ...readingHistoryOf(bookReadingHistory.get(id), previous ?? undefined, change) };
+    const position = previous ?? (book ? { line: book.line, offset: book.offset, character: book.character, completed: book.completed, lastReadAt: book.lastReadAt } : {});
+    await Preferences.set({ key: positionKey(id), value: JSON.stringify({ ...position, ...state }) });
     return state;
   });
 }
@@ -167,6 +179,7 @@ export function saveNativeBookState(id: string, change: BookState): Promise<Book
 export function deleteNativeBook(id: string) {
   return serial(async () => {
     bookLengths.delete(id);
+    bookReadingHistory.delete(id);
     const path = pathFor(id);
     const names = new Set((await Filesystem.readdir({ directory, path: root })).files.map(file => file.name));
     await Filesystem.deleteFile({ directory, path });

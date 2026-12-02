@@ -63,9 +63,9 @@ describe('原生持久化适配器（模拟插件）', () => {
     await deleteNativeBook(book.id); await restoreNativeBackup(backup);
     expect((await loadNativeBooks()).find(b => b.title === '听读重命名')).toMatchObject({ listening, character: 12.5 });
   });
-  it('每书状态独立保存，旧进度与重命名不覆盖，备份恢复完整往返', async () => {
+  it('每书状态与遮字间隔独立保存，旧进度与重命名不覆盖，备份恢复完整往返', async () => {
     const [book, other] = await loadNativeBooks();
-    const practice: PracticeState = { source: 5, span: 2, mask: 'hidden', unit: 'paragraph' };
+    const practice: PracticeState = { source: 5, span: 2, mask: 'hidden', unit: 'paragraph', partialMask: { visible: 2, hidden: 3 } };
     const readingPreference = preferencesFor({ ...defaultSettings, fontSize: 38, speed: 180 }, 'practice');
     await Promise.all([saveNativeBookState(book.id, { practice }), saveNativePosition({ ...book, character: 5.25 }), saveNativeBookState(book.id, { readingPreference })]);
     await saveNativeBook({ ...book, title: '原书重命名' });
@@ -81,6 +81,76 @@ describe('原生持久化适配器（模拟插件）', () => {
     await saveNativePosition({ ...saved, character: 10.5 });
     expect((await loadNativeBooks()).find(b => b.id === saved.id)).toMatchObject({ practice, readingPreference, character: 10.5 });
     expect(await restoreNativeBackup(await exportNativeBackup())).toEqual({ added: 0, skipped: 3, failed: 0 });
+  });
+  it('阅读完成后回看与重命名不丢历史、当前位置及遮字设置，备份恢复保留', async () => {
+    const [book, other] = await loadNativeBooks();
+    const practice: PracticeState = { source: 3, span: 1, mask: 'partial', unit: 'paragraph', partialMask: { visible: 2, hidden: 3 } };
+    await saveNativeBookState(book.id, { practice });
+    await saveNativePosition({ ...book, character: book.lines.join('\n').length, completed: true });
+    await saveNativePosition({ ...book, character: 3.5, line: 0, completed: false, readingFinished: false });
+    await saveNativeBookState(book.id, { readingFinished: false });
+    await saveNativeBook({ ...book, title: '原生读完回看' });
+    const expected = { readingFinished: true, completed: false, character: 3.5, practice };
+    expect((await loadNativeBooks()).find(value => value.id === book.id)).toMatchObject(expected);
+    expect((await loadNativeBooks()).find(value => value.id === other.id)).not.toHaveProperty('readingFinished');
+    const backup = await exportNativeBackup();
+    expect(backup.books.find(entry => entry.book.id === book.id)?.book).toMatchObject(expected);
+    await deleteNativeBook(book.id); await restoreNativeBackup(backup);
+    expect((await loadNativeBooks()).find(value => value.title === '原生读完回看')).toMatchObject(expected);
+  });
+  it('旧正文及旧轻量位置的完成标记均保留历史，未完成书不回填', async () => {
+    const [book] = await loadNativeBooks(), key = `chanyue-position:${book.id}`;
+    await saveNativePosition({ ...book, character: 2 });
+    expect(JSON.parse(state.preferences.get(key)!)).not.toHaveProperty('readingFinished');
+    state.files.set(`Chanyue/books/${book.id}.json`, JSON.stringify({ ...book, completed: true }));
+    expect((await loadNativeBooks()).find(value => value.id === book.id)).toMatchObject({ readingFinished: true, completed: false, character: 2 });
+    await saveNativePosition({ ...book, character: 4, completed: false });
+    expect(JSON.parse(state.preferences.get(key)!)).toMatchObject({ readingFinished: true, completed: false, character: 4 });
+    state.files.set(`Chanyue/books/${book.id}.json`, JSON.stringify(book));
+    state.preferences.set(key, JSON.stringify({ line: 0, offset: null, completed: true, lastReadAt: 1 }));
+    await loadNativeBooks();
+    await saveNativePosition({ ...book, character: 0 });
+    expect(JSON.parse(state.preferences.get(key)!)).toMatchObject({ readingFinished: true, completed: false, character: 0 });
+  });
+  it('完成保存失败不产生历史，回看失败不覆盖成功位置，后续重试可用', async () => {
+    const [book] = await loadNativeBooks();
+    vi.mocked(Preferences.set).mockRejectedValueOnce(new Error('full'));
+    await expect(saveNativePosition({ ...book, completed: true })).rejects.toThrow('full');
+    expect((await loadNativeBooks()).find(value => value.id === book.id)).not.toHaveProperty('readingFinished');
+    await saveNativePosition({ ...book, character: book.lines.join('\n').length, completed: true });
+    vi.mocked(Preferences.set).mockRejectedValueOnce(new Error('full'));
+    await expect(saveNativePosition({ ...book, character: 3, completed: false })).rejects.toThrow('full');
+    expect((await loadNativeBooks()).find(value => value.id === book.id)).toMatchObject({ readingFinished: true, completed: true });
+    await saveNativePosition({ ...book, character: 3, completed: false });
+    expect((await loadNativeBooks()).find(value => value.id === book.id)).toMatchObject({ readingFinished: true, completed: false, character: 3 });
+  });
+  it('仅正文保存的完成历史不被旧快照重命名抹掉，进度更新不反复读全书', async () => {
+    const [book, other] = await loadNativeBooks();
+    await saveNativeBook({ ...book, readingFinished: true });
+    await saveNativeBook({ ...book, title: '保留正文历史' });
+    expect((await loadNativeBooks()).find(value => value.id === book.id)).toMatchObject({ readingFinished: true, title: '保留正文历史' });
+    vi.mocked(Filesystem.readFile).mockClear();
+    await saveNativePosition({ ...other, character: 2, readingFinished: true });
+    await saveNativePosition({ ...other, character: 1 });
+    await saveNativePosition({ ...other, character: 0 });
+    expect(Filesystem.readFile).not.toHaveBeenCalled();
+    expect((await loadNativeBooks()).find(value => value.id === other.id)).toMatchObject({ readingFinished: true, completed: false, character: 0 });
+  });
+  it('旧已完成备份恢复后重复恢复不会因新增历史字段产生重复书', async () => {
+    const [book] = await loadNativeBooks();
+    const backup = createBackup([{ book: { ...book, completed: true }, notes: [] }], defaultSettings);
+    expect(backup.books[0].book).not.toHaveProperty('readingFinished');
+    await deleteNativeBook(book.id);
+    expect(await restoreNativeBackup(backup)).toEqual({ added: 1, skipped: 0, failed: 0 });
+    expect((await loadNativeBooks()).find(value => value.title === book.title)).toMatchObject({ completed: true, readingFinished: true });
+    expect(await restoreNativeBackup(backup)).toEqual({ added: 0, skipped: 1, failed: 0 });
+  });
+  it('首次保存每书状态保留正文已有位置及完成标记', async () => {
+    const [book] = await loadNativeBooks();
+    const complete = { ...book, character: book.lines.join('\n').length, completed: true };
+    await saveNativeBook(complete);
+    await saveNativeBookState(book.id, { readingPreference: preferencesFor(defaultSettings, 'reciting') });
+    expect((await loadNativeBooks()).find(value => value.id === book.id)).toMatchObject({ character: complete.character, completed: true, readingFinished: true });
   });
   it('每书状态写入失败与非法范围不覆盖旧记录，队列仍能重试', async () => {
     const [book] = await loadNativeBooks();

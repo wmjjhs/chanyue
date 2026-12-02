@@ -42,6 +42,54 @@ describe('按源锚点逐句阅读和小段遮字', () => {
     expect(maskSentence('a\u0301👨‍👩‍👧，', 'hidden')).toBe('＿＿，');
     expect(maskSentence(text, 'partial')).toBe('床＿明＿光，＿。');
   });
+  it('留句首对每一句重置两字提示，保留引号、空白和诗歌换行', () => {
+    const text = '  “甲乙丙！” \n丁戊己；庚辛壬……“癸子丑。”\n寅卯辰\n巳午未';
+    expect(maskSentence(text, 'cue')).toBe('  “甲乙＿！” \n丁戊＿；庚辛＿……“癸子＿。”\n寅卯＿\n巳午＿');
+    expect(maskSentence('甲。乙丙！丁戊己？', 'cue')).toBe('甲。乙丙！丁戊＿？');
+    expect(maskSentence('，！？\n  ', 'cue')).toBe('，！？\n  ');
+    expect(maskSentence('', 'cue')).toBe('');
+  });
+  it('逐句提示按 Unicode 字素计数，英文内部句点与标点不误重置', () => {
+    expect(maskSentence('a\u0301👨‍👩‍👧🌱。\t🌱乙丙！', 'cue')).toBe('a\u0301👨‍👩‍👧＿。\t🌱乙＿！');
+    expect(maskSentence('Value 3.14. Next?! Last.', 'cue')).toBe('Va＿＿＿ ＿.＿＿. Ne＿＿?! La＿＿.');
+    expect(maskSentence('甲，乙 丙：丁戊。', 'cue')).toBe('甲，乙 ＿：＿＿。');
+  });
+  it('分句重置只影响句首模式，其他模式跨句连续计数不变', () => {
+    const text = '甲乙丙。丁戊己。';
+    expect(maskSentence(text, 'full')).toBe(text);
+    expect(maskSentence(text, 'partial')).toBe('甲＿丙。＿戊＿。');
+    expect(maskSentence(text, 'partial', { visible: 2, hidden: 2 })).toBe('甲乙＿。＿戊己。');
+    expect(maskSentence(text, 'hidden')).toBe('＿＿＿。＿＿＿。');
+    expect(maskSentence(text, 'cue', { visible: 10, hidden: 10 })).toBe('甲乙＿。丁戊＿。');
+  });
+  it.each([
+    [2, 1, '甲乙＿丁戊＿庚辛＿癸'],
+    [1, 2, '甲＿＿丁＿＿庚＿＿癸'],
+    [2, 2, '甲乙＿＿戊己＿＿壬癸'],
+    [3, 1, '甲乙丙＿戊己庚＿壬癸'],
+  ] as const)('部分遮字按留%d字、遮%d字循环', (visible, hidden, expected) => {
+    expect(maskSentence('甲乙丙丁戊己庚辛壬癸', 'partial', { visible, hidden })).toBe(expected);
+  });
+  it('自定义间隔不计标点空白，按字素计数且结果稳定', () => {
+    const pattern = { visible: 2, hidden: 1 };
+    expect(maskSentence('甲，乙 \n丙丁。戊', 'partial', pattern)).toBe('甲，乙 \n＿丁。戊');
+    const text = 'a\u0301👨‍👩‍👧🌱，乙丙。';
+    expect(maskSentence(text, 'partial', pattern)).toBe('a\u0301👨‍👩‍👧＿，乙丙。');
+    expect(maskSentence(text, 'partial', pattern)).toBe(maskSentence(text, 'partial', pattern));
+    expect(pattern).toEqual({ visible: 2, hidden: 1 });
+    expect(maskSentence('，！\n ', 'partial', pattern)).toBe('，！\n ');
+    expect(maskSentence('', 'partial', pattern)).toBe('');
+  });
+  it('最大间隔与短段不补字，其他遮字程度不受自定义间隔影响', () => {
+    const text = '甲乙丙丁戊己庚辛壬癸';
+    const pattern = { visible: 10, hidden: 10 };
+    expect(maskSentence(text.repeat(3), 'partial', pattern)).toBe(text + '＿'.repeat(10) + text);
+    expect(maskSentence('甲乙。', 'partial', pattern)).toBe('甲乙。');
+    expect(maskSentence(text, 'full', pattern)).toBe(text);
+    expect(maskSentence(text, 'cue', pattern)).toBe('甲乙' + '＿'.repeat(8));
+    expect(maskSentence(text, 'hidden', pattern)).toBe('＿'.repeat(10));
+    expect(maskSentence(text, 'partial', { visible: 1, hidden: 1 })).toBe(maskSentence(text, 'partial'));
+  });
   it('小段限1至4句及2000字符，不切断代理对', () => {
     const text = '短句。第二句。第三句。第四句。第五句。', spans = splitSentences(text);
     expect(practiceSentences(text, spans, 0, 9)).toHaveLength(4);

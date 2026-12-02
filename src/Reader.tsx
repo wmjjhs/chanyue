@@ -17,12 +17,13 @@ import { preferencesFor, type BookState, type ReadingPreference } from './book-s
 import { SentenceListening, DEFAULT_SPEECH_SPEED, adaptiveSpeechSpeed, measuredSpeechSpeed, smoothSpeechSpeed } from './listening';
 import { createSystemSpeech, type SpeechOptions } from './system-speech';
 import { parsePronunciationRules } from './speech-text';
+import { SaveStatus } from './components';
 
 export type ReadingPosition = Pick<Book, 'line' | 'offset' | 'character' | 'completed'>;
 type ListeningTrack = { to: number; speed: number; target: number; last: number | null };
-type Props = { book: Book; settings: Settings; onBack: () => void; onSettings: () => void; onProgress: (position: ReadingPosition) => void; blocked: boolean; onBookState: (state: BookState) => Promise<void> };
+type Props = { book: Book; settings: Settings; onBack: () => void; onSettings: () => void; onQuickSettings?: (change: Partial<Pick<Settings, 'speed' | 'fontSize'>>) => void; onProgress: (position: ReadingPosition) => void; blocked: boolean; onBookState: (state: BookState) => Promise<void> };
 
-export default function Reader({ book, settings, onBack, onSettings, onProgress, blocked, onBookState }: Props) {
+export default function Reader({ book, settings, onBack, onSettings, onQuickSettings, onProgress, blocked, onBookState }: Props) {
   const documentModel = useMemo(() => createDocument(book.lines, book.typography), [book.lines, book.typography]);
   const sentences = useMemo(() => splitSentences(book.lines.join('\n')), [book.lines]);
   const sentenceTarget = useRef<number | null>(null);
@@ -37,6 +38,15 @@ export default function Reader({ book, settings, onBack, onSettings, onProgress,
   const speechState = useSyncExternalStore(speech.subscribe, speech.getSnapshot);
   const [practiceSource, setPracticeSource] = useState<number | null>(() => book.readingPreference?.mode === 'practice' ? book.practice?.source ?? sourcePosition(documentModel, initialPosition(book, documentModel)) : null);
   const [focused, setFocused] = useState(false);
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
+  const quickPanel = useRef<HTMLDivElement>(null), quickToggle = useRef<HTMLButtonElement>(null);
+  const gesture = useRef<{ x: number; y: number; started: number; moved: boolean } | null>(null);
+  const closeQuick = useCallback(() => {
+    if (quickPanel.current?.contains(document.activeElement)) quickToggle.current?.focus({ preventScroll: true });
+    setQuickOpen(false);
+  }, []);
+  useLayoutEffect(() => { if (quickOpen) quickPanel.current?.focus({ preventScroll: true }); }, [quickOpen]);
   const revealControl = useRef<HTMLButtonElement>(null), titleControl = useRef<HTMLButtonElement>(null);
   const revealControls = useCallback(() => { setFocused(false); requestAnimationFrame(() => titleControl.current?.focus({ preventScroll: true })); }, []);
   useEffect(() => { if (focused) revealControl.current?.focus({ preventScroll: true }); }, [focused]);
@@ -76,6 +86,7 @@ export default function Reader({ book, settings, onBack, onSettings, onProgress,
 
   const setRunning = useCallback((value: boolean) => {
     playingRef.current = value; setPlaying(value);
+    if (value) setReviewing(false);
     if (listeningRef.current) ambientAudio.stopSession(true);
     else ambientAudio.configure(latest.current.settings, value);
   }, []);
@@ -254,15 +265,19 @@ export default function Reader({ book, settings, onBack, onSettings, onProgress,
 
   const pause = useCallback(() => { if (listeningRef.current) speech.pause(); setRunning(false); persist(); }, [persist, setRunning, speech]);
   useEffect(() => { if (blocked) pause(); }, [blocked, pause]);
+  useEffect(() => {
+    if (blocked || toolsSource !== null || practiceSource !== null) setQuickOpen(false);
+  }, [blocked, toolsSource, practiceSource]);
   useLayoutEffect(() => {
     const back = (event: Event) => {
       event.preventDefault();
+      if (quickOpen) { closeQuick(); return; }
       if (focused) { revealControls(); return; }
       pause(); ambientAudio.stopSession(true); onBack();
     };
     window.addEventListener('chanyue-back', back);
     return () => window.removeEventListener('chanyue-back', back);
-  }, [pause, onBack, focused, revealControls]);
+  }, [pause, onBack, focused, revealControls, quickOpen, closeQuick]);
   useEffect(() => {
     const leave = () => { ambientAudio.stopSession(true); pause(); };
     const hide = () => { if (document.hidden) leave(); };
@@ -277,16 +292,38 @@ export default function Reader({ book, settings, onBack, onSettings, onProgress,
   }, [pause]);
 
   const seek = useCallback((next: number, source: number | null = null) => {
+    setReviewing(false);
     if (listeningRef.current) { void speech.seek(source ?? sourcePosition(latest.current.documentModel, next)).catch(() => {}); return; }
     setRunning(false); position.current = next; manualSource.current = source; persist(); paint();
   }, [persist, paint, setRunning, speech]);
+  const reviewSentence = () => {
+    const { documentModel: doc, sentences: ranges } = latest.current;
+    const spoken = speech.getSnapshot();
+    const source = listeningRef.current ? Math.max(spoken.focus, sourcePosition(doc, position.current)) : currentSource();
+    const finished = listeningRef.current ? spoken.completed : position.current >= doc.words.length && manualSource.current === null;
+    const index = sentenceIndex(ranges, source);
+    const current = ranges[index];
+    const target = finished ? ranges[ranges.length - 1] : ranges[Math.max(0, index - (current && source <= current.start ? 1 : 0))];
+    if (!target) return;
+    pause(); seek(glyphPosition(doc, target.start), target.start); setReviewing(true);
+  };
+  const onSpeechRate = (rate: number) => speech.seek(speech.getSnapshot().source, rate);
+  const activateText = () => {
+    if (blocked || toolsSource !== null || practiceSource !== null || window.getSelection()?.toString()) return;
+    if (playingRef.current || listeningRef.current && speech.getSnapshot().active) {
+      pause(); setFocused(false); setQuickOpen(true);
+    } else if (focused) { setFocused(false); setQuickOpen(true); }
+    else if (quickOpen) closeQuick();
+    else setQuickOpen(true);
+  };
   const openTools = () => {
+    setQuickOpen(false);
     resumeAfterTools.current = playingRef.current;
     pause();
     setToolsSource(currentSource());
   };
   const selectMode = async (mode: ReadingPreference['mode']) => {
-    pause();
+    setQuickOpen(false); setReviewing(false); pause();
     const preference = preferencesFor(latest.current.settings, mode);
     if (mode === 'reciting') preference.sentenceMode = false;
     const change: BookState = { readingPreference: preference };
@@ -355,27 +392,43 @@ export default function Reader({ book, settings, onBack, onSettings, onProgress,
   }, [goToPage, currentRow, seek]);
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
+      if (quickOpen && event.key === 'Escape' && !blocked && toolsSource === null && practiceSource === null) { event.preventDefault(); closeQuick(); return; }
       if (focused && event.key === 'Escape' && !blocked && toolsSource === null && practiceSource === null) { event.preventDefault(); revealControls(); return; }
-      if (blocked || toolsSource !== null || practiceSource !== null || event.altKey || event.ctrlKey || event.metaKey || (event.target instanceof HTMLElement && event.target.closest('input,button,select,textarea,[contenteditable=true]'))) return;
+      if (blocked || toolsSource !== null || practiceSource !== null || event.altKey || event.ctrlKey || event.metaKey || (event.target instanceof HTMLElement && event.target.closest('.reader-quick-panel,input,button,select,textarea,[contenteditable]'))) return;
       if (event.code === 'Space') { event.preventDefault(); toggle(); }
       if (event.key === 'ArrowLeft') { event.preventDefault(); step(-1); }
       if (event.key === 'ArrowRight') { event.preventDefault(); step(1); }
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [blocked, toolsSource, practiceSource, toggle, step, focused, revealControls]);
+  }, [blocked, toolsSource, practiceSource, toggle, step, focused, revealControls, quickOpen, closeQuick]);
 
   const ink = readableInk(settings.pageColor);
   const width = metrics.columns * metrics.cellWidth;
-  return <div className={`reader reader-v2${focused ? ' reader-focused' : ''}`} style={{ background: settings.pageColor, color: ink, '--reader-ink': ink, '--reader-button-text': settings.pageColor, '--cursor-color': settings.cursorTransparent ? 'transparent' : settings.cursorColor } as CSSProperties}>
+  return <div className={`reader reader-v2${focused ? ' reader-focused' : ''}`} data-reviewing={reviewing && !playing} style={{ background: settings.pageColor, color: ink, '--reader-ink': ink, '--reader-button-text': settings.pageColor, '--cursor-color': settings.cursorTransparent ? 'transparent' : settings.cursorColor } as CSSProperties}>
     <header className="reader-header" hidden={focused}>
       <button className="reader-back" aria-label="返回书架" title="返回书架" onClick={() => { pause(); onBack(); }}><ArrowLeft size={20} /></button>
       <div className="reader-book-name reader-tools-entry"><button ref={titleControl} className="reader-title-button" aria-label="目录、搜索与书签" title="目录、搜索与书签" aria-haspopup="dialog" onClick={openTools}><strong>{book.title}</strong><ChevronDown size={14} /></button>{returnPoint && <button className="reader-return" aria-label="返回刚才的阅读位置" title="返回刚才的阅读位置" onClick={returnFromTools}><ArrowUpLeft size={16} /></button>}</div>
-      <button className="icon-button reader-settings" aria-label="阅读设置" title="阅读设置" onClick={() => { pause(); onSettings(); }}><SlidersHorizontal size={20} /></button>
+      <button className="icon-button reader-settings" aria-label="阅读设置" title="阅读设置" onClick={() => { setQuickOpen(false); pause(); onSettings(); }}><SlidersHorizontal size={20} /></button>
     </header>
+    <SaveStatus global />
     {focused && <button ref={revealControl} className="focus-restore" aria-label="显示操作区" title="显示操作区（Esc）" onClick={revealControls}><SlidersHorizontal size={19} /><span className="sr-only">显示操作区</span></button>}
     {listening && speechState.error && <div className="listening-error" role="alert">{speechState.error}<button onClick={() => { revealControls(); void speech.start(); }}>重试听书</button></div>}
-    <main className="reading-workspace" onClick={event => { if (focused && event.target instanceof Element && !event.target.closest('.flowing-text,.scan-cursor') && !window.getSelection()?.toString()) revealControls(); }} ref={space} style={practiceSource !== null ? { visibility: 'hidden' } : undefined} aria-hidden={practiceSource !== null}>
+    <main className="reading-workspace" ref={space} tabIndex={practiceSource !== null ? -1 : 0} aria-label="阅读正文，按 Enter 显示或收起快捷调整" style={{ position: 'relative', visibility: practiceSource !== null ? 'hidden' : undefined }} aria-hidden={practiceSource !== null}
+      onPointerDown={event => {
+        if (!event.isPrimary || event.button !== 0 || event.target instanceof Element && event.target.closest('.reader-quick-panel,button,input,select,textarea,a,[contenteditable]')) return;
+        gesture.current = { x: event.clientX, y: event.clientY, started: performance.now(), moved: false };
+      }}
+      onPointerMove={event => { if (gesture.current && Math.hypot(event.clientX - gesture.current.x, event.clientY - gesture.current.y) > 10) gesture.current.moved = true; }}
+      onPointerUp={event => { if (gesture.current && (Math.hypot(event.clientX - gesture.current.x, event.clientY - gesture.current.y) > 10 || window.getSelection()?.toString())) gesture.current.moved = true; }}
+      onPointerCancel={() => { if (gesture.current) gesture.current.moved = true; }}
+      onClick={event => {
+        if (event.target instanceof Element && event.target.closest('.reader-quick-panel,button,input,select,textarea,a,[contenteditable]')) return;
+        const touch = gesture.current; gesture.current = null;
+        if (touch && (touch.moved || performance.now() - touch.started > 600)) return;
+        activateText();
+      }}
+      onKeyDown={event => { if (event.target === event.currentTarget && event.key === 'Enter') { event.preventDefault(); activateText(); } }}>
       <div className="reading-band multiline-band" ref={band} data-testid="reading-band" data-max-lines={settings.maxLines} data-visible-lines={metrics.visibleLines} data-line-height={metrics.lineHeight} data-cell-width={metrics.cellWidth} data-columns={metrics.columns} data-mode={settings.layoutMode} data-cursor-words={settings.cursorWords} data-cursor-mode={settings.cursorMode} data-cursor-row={metrics.cursorRow} data-requested-cursor-row={settings.cursorRow} data-underline-offset={metrics.underlineOffset}
         style={{ width: width + 32, height: '100%', background: settings.lineColor, color: settings.textColor, fontSize: metrics.fontSize, fontFamily: fonts[settings.font], '--cell-width': `${metrics.cellWidth}px`, '--line-height': `${metrics.lineHeight}px` } as CSSProperties}>
         <div className="reading-grid" style={{ width }}>
@@ -383,6 +436,21 @@ export default function Reader({ book, settings, onBack, onSettings, onProgress,
           <div className="scan-cursor" ref={cursor} aria-hidden="true" />
         </div>
       </div>
+      {quickOpen && !blocked && toolsSource === null && practiceSource === null && <div id="reader-quick-panel" ref={quickPanel} className="reader-quick-panel" role="region" aria-label="快捷调整" tabIndex={-1} style={{ position: 'absolute' }}>
+        <div className="reader-quick-row" role="group" aria-label="快捷字号">
+          <span>字号</span><button type="button" aria-label="减小字号" disabled={!onQuickSettings || settings.fontSize <= 12} onClick={() => onQuickSettings?.({ fontSize: Math.max(12, settings.fontSize - 2) })}>−</button>
+          <output aria-label="当前字号">{settings.fontSize}</output><button type="button" aria-label="增大字号" disabled={!onQuickSettings || settings.fontSize >= 64} onClick={() => onQuickSettings?.({ fontSize: Math.min(64, settings.fontSize + 2) })}>+</button>
+        </div>
+        {listening ? <div className="reader-quick-row" role="group" aria-label="快捷听书倍速">
+          <span>听书倍速</span><button type="button" aria-label="降低听书倍速" disabled={speechState.rate <= 0.5} onClick={() => void onSpeechRate(Math.max(0.5, Math.round((speechState.rate - 0.1) * 10) / 10)).catch(() => {})}>−</button>
+          <output aria-label="当前听书倍速">{speechState.rate.toFixed(1)} 倍</output><button type="button" aria-label="提高听书倍速" disabled={speechState.rate >= 2} onClick={() => void onSpeechRate(Math.min(2, Math.round((speechState.rate + 0.1) * 10) / 10)).catch(() => {})}>+</button>
+        </div> : <div className="reader-quick-row" role="group" aria-label="快捷阅读速度">
+          <span>速度</span><button type="button" aria-label="降低阅读速度" disabled={!onQuickSettings || settings.speed <= 30} onClick={() => onQuickSettings?.({ speed: Math.max(30, settings.speed - 20) })}>−</button>
+          <output aria-label="当前阅读速度">{settings.speed} 字/分</output><button type="button" aria-label="提高阅读速度" disabled={!onQuickSettings || settings.speed >= 1600} onClick={() => onQuickSettings?.({ speed: Math.min(1600, settings.speed + 20) })}>+</button>
+        </div>}
+        {reviewing && !playing && <p className="reader-review-status" role="status">已回到句首，点击开始继续</p>}
+        <div className="reader-quick-actions"><button type="button" className="reader-quick-review" disabled={!sentences.length} onClick={reviewSentence}>回看一句</button><button type="button" onClick={closeQuick}>收起快捷调整</button></div>
+      </div>}
     </main>
     <div className="reading-under v2-controls" hidden={focused}>
       <div className="line-counter sr-only" ref={counter} aria-live={playing ? 'off' : 'polite'} />
@@ -399,10 +467,11 @@ export default function Reader({ book, settings, onBack, onSettings, onProgress,
         <input id="reading-page" ref={pageInput} type="number" inputMode="numeric" enterKeyHint="go" min="1" max={pageCount || 1} step="1" required disabled={!pageCount} onFocus={pause} aria-label="跳转页码" />
         <button type="submit" aria-label="跳转" title="跳转到指定页" disabled={!pageCount}><CornerDownLeft size={16} /></button>
         <span className="reading-progress-label" ref={progressLabel} />
+        <button type="button" ref={quickToggle} className="reader-quick-toggle" aria-expanded={quickOpen} aria-controls="reader-quick-panel" onClick={() => { if (quickOpen) closeQuick(); else setQuickOpen(true); }}>快捷调整</button>
       </form>
       <div className="reader-progress" aria-hidden="true"><i ref={progressFill} /></div>
     </div>
-    {toolsSource !== null && <ReadingTools book={book} source={toolsSource} view={toolsView} onViewChange={change => setToolsView(value => ({ ...value, ...change }))} onClose={() => setToolsSource(null)} onJump={jumpFromTools} canReturn={returnPoint !== null} onReturn={returnFromTools} onPractice={() => selectMode('practice')} onMode={selectMode} onSpeechRate={rate => speech.seek(speech.getSnapshot().source, rate)} onFocus={() => { setToolsSource(null); setFocused(true); if (resumeAfterTools.current) toggle(); }} />}
+    {toolsSource !== null && <ReadingTools book={book} source={toolsSource} view={toolsView} onViewChange={change => setToolsView(value => ({ ...value, ...change }))} onClose={() => setToolsSource(null)} onJump={jumpFromTools} canReturn={returnPoint !== null} onReturn={returnFromTools} onPractice={() => selectMode('practice')} onMode={selectMode} onSpeechRate={onSpeechRate} onFocus={() => { setToolsSource(null); setFocused(true); if (resumeAfterTools.current) toggle(); }} />}
     {practiceSource !== null && <RecitationPanel book={book} source={practiceSource} settings={settings} onSave={practice => onBookState({ practice })} onClose={() => setPracticeSource(null)} />}
   </div>;
 }

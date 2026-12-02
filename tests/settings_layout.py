@@ -1,6 +1,7 @@
 # 版权所有：波哥
 import json
 import mimetypes
+import sys
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -8,28 +9,120 @@ from playwright.sync_api import expect, sync_playwright
 from android_bridge import MOCK, HEADERS
 
 ROOT = Path(__file__).resolve().parents[1]
-METRICS = '''d => {
-  const style = getComputedStyle(d), box = d.getBoundingClientRect();
-  const rects = selector => [...d.querySelectorAll(selector)].map(e => e.getBoundingClientRect());
-  const fonts = rects('.font-options button'), themes = rects('.theme-options > button');
-  const label = d.querySelector('.transparent-setting'), input = label.querySelector('input');
-  const text = document.createRange(); text.selectNodeContents(label); text.setStartAfter(input);
-  const backdrop = getComputedStyle(d, '::backdrop');
-  return { background: style.backgroundColor, opacity: style.opacity, width: box.width,
-    fontWidths: fonts.map(b => b.width), sameRow: fonts.every(b => Math.abs(b.top - fonts[0].top) < 1),
-    fontGap: fonts[1].left - fonts[0].right, themeGap: themes[1].left - themes[0].right,
-    checkboxGap: text.getBoundingClientRect().left - input.getBoundingClientRect().right,
-    blur: backdrop.getPropertyValue('backdrop-filter') || backdrop.getPropertyValue('-webkit-backdrop-filter'),
-    overflow: d.scrollWidth > d.clientWidth + 1,
-    colorWidths: rects('.color-options > label').map(b => b.width),
-    checkboxAppearance: getComputedStyle(input).getPropertyValue('-webkit-appearance'),
-    sliderAppearance: getComputedStyle(d.querySelector('input[type="range"]')).getPropertyValue('-webkit-appearance') };
-}'''
+def open_settings(page):
+    if page.locator('.reader').count():
+        page.get_by_role('button', name='阅读设置', exact=True).click()
+    elif page.viewport_size['width'] <= 760:
+        page.locator('.mobile-nav').get_by_role('button', name='设置', exact=True).click()
+    else:
+        page.locator('.sidebar').get_by_role('button', name='阅读设置', exact=True).click()
+    dialog = page.get_by_role('dialog', name='找到你的阅读节奏')
+    expect(dialog).to_be_visible()
+    return dialog
+
+
+def group(page, name):
+    page.get_by_role('tab', name=name, exact=True).click()
+
+
+def metrics(page, dialog):
+    result = dialog.evaluate('''d => {
+        const s=getComputedStyle(d),b=d.getBoundingClientRect(),back=getComputedStyle(d,'::backdrop');
+        return {background:s.backgroundColor,opacity:s.opacity,width:b.width,
+            blur:back.getPropertyValue('backdrop-filter')||back.getPropertyValue('-webkit-backdrop-filter'),
+            overflow:d.scrollWidth>d.clientWidth+1};
+    }''')
+    group(page, '文字')
+    result.update(page.locator('.font-options').evaluate('''d=>{
+        const r=[...d.querySelectorAll('button')].map(e=>e.getBoundingClientRect());
+        return {fontWidths:r.map(b=>b.width),sameRow:r.every(b=>Math.abs(b.top-r[0].top)<1),fontGap:r[1].left-r[0].right};
+    }'''))
+    result['sliderAppearance'] = page.locator('#font-size').evaluate("e=>getComputedStyle(e).getPropertyValue('-webkit-appearance')")
+    group(page, '配色')
+    result.update(dialog.evaluate('''d=>{
+        const r=[...d.querySelectorAll('.theme-options > button')].map(e=>e.getBoundingClientRect());
+        return {themeGap:r[1].left-r[0].right,colorWidths:[...d.querySelectorAll('.color-options > label')].map(e=>e.getBoundingClientRect().width)};
+    }'''))
+    group(page, '指引线')
+    result.update(page.locator('.guide-appearance .transparent-setting').evaluate('''label=>{
+        const input=label.querySelector('input'),range=document.createRange();range.selectNodeContents(label);range.setStartAfter(input);
+        return {checkboxGap:range.getBoundingClientRect().left-input.getBoundingClientRect().right,checkboxAppearance:getComputedStyle(input).getPropertyValue('-webkit-appearance')};
+    }'''))
+    group(page, '文字')
+    return result
+
+
+def assert_quick_reading(page, name, output, web):
+    page.get_by_role('button', name='阅读《山间的一日》', exact=True).click()
+    band = page.locator('.reading-band')
+    expect(band).to_be_visible()
+    original_height = band.bounding_box()['height']
+    page.get_by_role('button', name='开始', exact=True).click()
+    page.wait_for_function("Number(document.querySelector('.reading-band').dataset.source)>2")
+    page.get_by_role('button', name='快捷调整', exact=True).click()
+    quick = page.get_by_role('region', name='快捷调整', exact=True)
+    expect(quick).to_be_visible()
+    assert abs(band.bounding_box()['height']-original_height)<1
+    expect(page.get_by_role('button', name='停止', exact=True)).to_be_visible()
+    page.get_by_role('button', name='提高阅读速度', exact=True).click()
+    expect(page.get_by_label('当前阅读速度', exact=True)).to_have_text('260 字/分')
+    expect(page.get_by_role('button', name='停止', exact=True)).to_be_visible()
+    page.get_by_role('button', name='停止', exact=True).click()
+    source = float(band.get_attribute('data-source'))
+    page.get_by_role('button', name='增大字号', exact=True).click()
+    expect(page.get_by_label('当前字号', exact=True)).to_have_text('37')
+    assert abs(float(band.get_attribute('data-source'))-source)<.001
+    page.get_by_role('button', name='回看一句', exact=True).click()
+    assert float(band.get_attribute('data-source')) <= source
+    expect(page.locator('.reader')).to_have_attribute('data-reviewing', 'true')
+    expect(page.get_by_role('button', name='开始', exact=True)).to_be_visible()
+    page.get_by_role('button', name='收起快捷调整', exact=True).click()
+    expect(quick).to_have_count(0)
+    page.get_by_role('button', name='开始', exact=True).click()
+    page.locator('.reading-workspace').click(position={'x': 10, 'y': 20})
+    expect(quick).to_be_visible()
+    expect(page.get_by_role('button', name='开始', exact=True)).to_be_visible()
+    if web:
+        page.evaluate('''()=>{window.originalPut=IDBObjectStore.prototype.put;IDBObjectStore.prototype.put=function(...args){if(this.name==='positions')throw new DOMException('full','QuotaExceededError');return window.originalPut.apply(this,args);};}''')
+        page.get_by_role('button', name='提高阅读速度', exact=True).click()
+        page.get_by_role('button', name='提高阅读速度', exact=True).click()
+        expect(page.locator('.save-status-global')).to_contain_text('尚未保存')
+        expect(page.get_by_label('当前阅读速度', exact=True)).to_have_text('300 字/分')
+        page.get_by_role('button', name='目录、搜索与书签', exact=True).click()
+        expect(page.locator('.reading-tools-modal .save-status')).to_be_visible()
+        page.evaluate('()=>{IDBObjectStore.prototype.put=window.originalPut;}')
+        page.locator('.reading-tools-modal .save-status').get_by_role('button', name='重试保存', exact=True).click()
+        expect(page.locator('.save-status')).to_have_count(0)
+        page.get_by_role('button', name='关闭弹窗', exact=True).click()
+    page.get_by_role('button', name='返回书架', exact=True).click()
+    page.reload(); page.wait_for_load_state('networkidle')
+    page.get_by_role('button', name='阅读《山间的一日》', exact=True).click()
+    page.get_by_role('button', name='快捷调整', exact=True).click()
+    expect(page.get_by_label('当前字号', exact=True)).to_have_text('37')
+    expect(page.get_by_label('当前阅读速度', exact=True)).to_have_text('300 字/分' if web else '260 字/分')
+    expect(quick).to_have_css('background-color', 'rgb(37, 46, 40)')
+    page.screenshot(path=str(output / f'{name}-quick-night.png'))
+    page.get_by_role('button', name='目录、搜索与书签', exact=True).click()
+    expect(page.locator('.reading-tools-modal')).to_have_css('background-color', 'rgb(37, 46, 40)')
+    page.get_by_label('本书使用方式', exact=True).select_option('practice')
+    expect(page.locator('.recitation-modal')).to_have_css('background-color', 'rgb(37, 46, 40)')
+    expect(page.locator('.practice-footer')).to_have_css('background-color', 'rgb(37, 46, 40)')
+    page.get_by_role('button', name='遮一部分', exact=True).click()
+    expect(page.get_by_role('button', name='调整遮字', exact=True)).to_be_visible()
+    expect(page.get_by_role('button', name='下一段', exact=True)).to_be_in_viewport()
+    page.screenshot(path=str(output / f'{name}-practice-night.png'))
+    page.get_by_role('button', name='结束练习，回到原处', exact=True).click()
+    page.get_by_role('button', name='返回书架', exact=True).click()
+    expect(page.locator('.continue-button')).to_contain_text('继续背诵')
+    expect(page.locator('.continue-activity .progress-track')).to_have_count(0)
+    print('PASS quick reading, latest-save retry, activity resume and night surfaces', name, flush=True)
 
 
 def main():
+    web = len(sys.argv) > 1
+    url = sys.argv[1] if web else 'https://localhost'
     bundle = (ROOT / 'dist-native').resolve()
-    script = (ROOT / 'node_modules/@capacitor/android/capacitor/src/main/assets/native-bridge.js').read_text(encoding='utf-8')
+    script = '' if web else (ROOT / 'node_modules/@capacitor/android/capacitor/src/main/assets/native-bridge.js').read_text(encoding='utf-8')
     output = ROOT / 'artifacts/settings-layout'
     output.mkdir(parents=True, exist_ok=True)
     results = {}
@@ -48,50 +141,60 @@ def main():
                         errors.append('Unexpected network request'); route.abort(); return
                     mime = {'.js': 'application/javascript', '.mjs': 'application/javascript', '.wasm': 'application/wasm'}.get(path.suffix)
                     route.fulfill(body=path.read_bytes(), content_type=mime or mimetypes.guess_type(str(path))[0] or 'application/octet-stream')
-                context.route('**/*', resource)
-                context.add_init_script(MOCK + '\n' + script + '\n' + HEADERS)
+                if not web:
+                    context.route('**/*', resource)
+                    context.add_init_script(MOCK + '\n' + script + '\n' + HEADERS)
                 page = context.new_page()
                 page.on('pageerror', lambda error: errors.append(str(error)))
                 try:
-                    page.goto('https://localhost'); page.wait_for_load_state('networkidle')
-                    (page.get_by_role('button', name='设置', exact=True) if width <= 760 else page.locator('.sidebar').get_by_role('button', name='阅读设置', exact=True)).click()
-                    dialog = page.get_by_role('dialog', name='找到你的阅读节奏')
-                    expect(dialog).to_be_visible()
-                    metrics = dialog.evaluate(METRICS)
-                    assert metrics['background'] == 'rgb(252, 252, 248)' and metrics['opacity'] == '1', metrics
-                    assert metrics['blur'] == 'blur(5px)', metrics
-                    assert metrics['sameRow'] and not metrics['overflow'], metrics
-                    assert max(metrics['fontWidths']) - min(metrics['fontWidths']) < 1, metrics
-                    assert max(metrics['colorWidths']) - min(metrics['colorWidths']) < 1, metrics
-                    assert abs(metrics['fontGap'] - 10) < 1 and abs(metrics['themeGap'] - (13 if width <= 760 else 15)) < 1, metrics
-                    assert metrics['checkboxGap'] >= 8, metrics
-                    assert metrics['checkboxAppearance'] == 'none' and metrics['sliderAppearance'] == 'none', metrics
-                    page.screenshot(path=str(output / f'{name}-{key}-top.png'))
+                    page.goto(url); page.wait_for_load_state('networkidle')
+                    dialog = open_settings(page)
+                    geometry = metrics(page, dialog)
+                    assert geometry['background'] == 'rgb(252, 252, 248)' and geometry['opacity'] == '1', geometry
+                    assert geometry['blur'] == 'blur(5px)', geometry
+                    assert geometry['sameRow'] and not geometry['overflow'], geometry
+                    assert max(geometry['fontWidths']) - min(geometry['fontWidths']) < 1, geometry
+                    assert max(geometry['colorWidths']) - min(geometry['colorWidths']) < 1, geometry
+                    assert abs(geometry['fontGap'] - 10) < 1 and abs(geometry['themeGap'] - (13 if width <= 760 else 15)) < 1, geometry
+                    assert geometry['checkboxGap'] >= 8, geometry
+                    assert geometry['checkboxAppearance'] == 'none' and geometry['sliderAppearance'] == 'none', geometry
                     page.get_by_role('button', name='楷体 笔墨之间').click()
                     expect(page.get_by_role('button', name='楷体 笔墨之间')).to_have_attribute('aria-pressed', 'true')
                     slider = page.get_by_role('slider', name='字体大小')
-                    slider.fill('34'); expect(slider).to_have_value('34')
-                    assert slider.evaluate("e => parseFloat(e.style.getPropertyValue('--range-fill'))") > 0
+                    for size in ['48', '64']:
+                        slider.fill(size)
+                        expect(page.locator('.multiline-preview')).to_have_css('font-size', size+'px')
+                        assert not dialog.evaluate('(e)=>e.scrollWidth>e.clientWidth+1')
+                    page.screenshot(path=str(output / f'{name}-{key}-actual-font.png'))
+                    slider.fill('34')
+                    assert slider.evaluate("e=>parseFloat(e.style.getPropertyValue('--range-fill'))") > 0
                     slider.focus(); page.keyboard.press('ArrowRight'); expect(slider).to_have_value('35')
-                    checkbox = page.get_by_label('透明（隐藏下划线）')
+                    group(page, '指引线')
+                    checkbox = page.get_by_label('隐藏指引线', exact=True)
                     checkbox.check(); expect(checkbox).to_be_checked()
                     checkbox.uncheck(); expect(checkbox).not_to_be_checked()
-                    page.get_by_role('button', name='月白', exact=True).click()
-                    expect(page.get_by_role('button', name='月白', exact=True)).to_have_attribute('aria-pressed', 'true')
-                    finish = page.get_by_role('button', name='完成设置', exact=True)
-                    finish.scroll_into_view_if_needed()
-                    page.screenshot(path=str(output / f'{name}-{key}-bottom.png'))
+                    group(page, '配色')
+                    page.get_by_role('button', name='夜读', exact=True).click()
+                    finish = page.get_by_role('button', name='保存设置', exact=True)
+                    finish.scroll_into_view_if_needed(); expect(finish).to_be_in_viewport()
                     finish.click(); expect(dialog).to_have_count(0)
+                    expect(page.locator('.app-root')).to_have_attribute('data-theme', 'dark')
+                    expect(page.locator('meta[name="theme-color"]')).to_have_attribute('content', '#202722')
                     page.reload(); page.wait_for_load_state('networkidle')
-                    (page.get_by_role('button', name='设置', exact=True) if width <= 760 else page.locator('.sidebar').get_by_role('button', name='阅读设置', exact=True)).click()
+                    dialog = open_settings(page)
                     expect(page.get_by_role('slider', name='字体大小')).to_have_value('35')
                     expect(page.get_by_role('button', name='楷体 笔墨之间')).to_have_attribute('aria-pressed', 'true')
-                    expect(page.get_by_role('button', name='月白', exact=True)).to_have_attribute('aria-pressed', 'true')
+                    expect(dialog).to_have_css('background-color', 'rgb(37, 46, 40)')
+                    expect(page.locator('.settings-footer')).to_have_css('background-color', 'rgb(37, 46, 40)')
+                    group(page, '配色')
+                    expect(page.get_by_role('button', name='夜读', exact=True)).to_have_attribute('aria-pressed', 'true')
+                    page.screenshot(path=str(output / f'{name}-{key}-night.png'))
                     page.get_by_role('button', name='关闭弹窗', exact=True).click()
-                    expect(dialog).to_have_count(0)
+                    if width == 390:
+                        assert_quick_reading(page, name, output, web)
                     assert not errors, errors
-                    results[name][key] = metrics
-                    print('PASS settings layout, controls and persistence', name, key, flush=True)
+                    results[name][key] = geometry
+                    print('PASS settings groups, true font preview, night theme and persistence', name, key, flush=True)
                 finally:
                     context.close()
             browser.close()
@@ -100,7 +203,7 @@ def main():
         for prop in ['width', 'fontGap', 'themeGap', 'checkboxGap']:
             assert abs(chrome[prop] - safari[prop]) < 1, (key, prop, chrome[prop], safari[prop])
         assert all(abs(a - b) < 1 for a, b in zip(chrome['fontWidths'], safari['fontWidths'])), key
-    (output / 'results.json').write_text(json.dumps({'status': 'passed', 'engines': results}, ensure_ascii=False, indent=2), encoding='utf-8')
+    (output / 'results.json').write_text(json.dumps({'copyright': '版权所有：波哥', 'status': 'passed', 'mode': 'web' if web else 'native-mock', 'engines': results}, ensure_ascii=False, indent=2), encoding='utf-8')
     print('PASS Chromium/WebKit settings geometry parity')
 
 

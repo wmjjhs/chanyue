@@ -113,10 +113,11 @@ describe('设置面板全部控件', () => {
     expect(container.querySelector('.settings-modal')).toBeTruthy();
   });
 
-  it('留痕模式下淡出相关控件可交互', async () => {
+  it('渐隐模式下渐隐参数可交互', async () => {
     await render(<SettingsPanel settings={{ ...defaultSettings, cursorMode: 'trail', trailFade: true, trailFadeAvailable: true }} onChange={() => {}} onClose={() => {}} />);
+    expect(container.querySelector('button[aria-label="留痕·渐隐"][aria-pressed="true"]')).toBeTruthy();
+    expect(container.querySelector('#trail-fade-lines')).toBeTruthy();
     await exercise();
-    expect(container.querySelector('#trail-fade')).toBeTruthy();
   });
 
   it('原生设备列出系统音色并允许选择', async () => {
@@ -271,13 +272,40 @@ describe('设置面板与备份面板剩余分支', () => {
     expect(onChange.mock.calls[0][0].fontSize).toBe(40);
   });
 
+  it('预览使用真实字号且没有按窗口缩小文字', async () => {
+    await render(<SettingsPanel settings={{ ...defaultSettings, fontSize: 48, cursorWords: 20 }} onChange={() => {}} onClose={() => {}} />);
+    const preview = container.querySelector('.multiline-preview');
+    expect(preview.style.fontSize).toBe('48px');
+    expect(container.querySelector('.preview-window').style.fontSize).toBe('');
+    await change(container.querySelector('#font-size'), '64');
+    expect(preview.style.fontSize).toBe('64px');
+    expect(container.textContent).toContain('不缩小字号');
+  });
+
+  it('触摸拖动滑块会更新草稿，不被滚动防误触吞掉', async () => {
+    const onChange = vi.fn();
+    await render(<SettingsPanel settings={defaultSettings} onChange={onChange} onClose={() => {}} />);
+    const slider = container.querySelector('#font-size');
+    const touch = (type, x) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperties(event, { pointerType: { value: 'touch' }, clientX: { value: x }, clientY: { value: 10 } });
+      slider.dispatchEvent(event);
+    };
+    await act(async () => { touch('pointerdown', 10); touch('pointermove', 50); });
+    await change(slider, '44');
+    await act(async () => { touch('pointerup', 50); });
+    expect(container.querySelector('.multiline-preview').style.fontSize).toBe('44px');
+    await click('.settings-footer .primary-button');
+    expect(onChange.mock.lastCall[0].fontSize).toBe(44);
+  });
+
   it('分组导航一次只显示一组', async () => {
     await render(<SettingsPanel settings={defaultSettings} onChange={() => {}} onClose={() => {}} />);
     const visible = () => [...container.querySelectorAll('.settings-section')].filter(section => !section.hasAttribute('hidden'));
     expect(visible()).toHaveLength(1);
     await click('.settings-groups button:nth-child(4)');
     expect(visible()).toHaveLength(1);
-    expect(visible()[0].textContent).toContain('下划线');
+    expect(visible()[0].textContent).toContain('指引线');
   });
 
   it('触摸滚动后吞掉紧随的点击，避免误触设置项', async () => {
