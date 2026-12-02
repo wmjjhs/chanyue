@@ -78,7 +78,7 @@ export const MAX_CURSOR_THICKNESS = 6;
 export const defaultSettings: Settings = {
   version: 2, font: 'song', fontSize: 28, textColor: '#364032',
   lineColor: '#eff1e7', pageColor: '#f7f7f2', speed: 240, sentenceMode: false,
-  maxLines: 6, density: 'legacy', keepAwake: false, layoutMode: 'semantic', cursorColor: '#7b9259', cursorTransparent: false, cursorThickness: 2, cursorWords: 1, cursorMode: 'pointer', cursorRow: 2,
+  maxLines: 30, density: 'legacy', keepAwake: false, layoutMode: 'semantic', cursorColor: '#7b9259', cursorTransparent: false, cursorThickness: 2, cursorWords: 1, cursorMode: 'pointer', cursorRow: 2,
   trailFade: true, trailCurrent: 100, trailRecent: 65, trailMinimum: 25, trailFadeLines: 5, trailFadeDuration: 0.4,
   ambientEnabled: false, ambientSound: 'rain', ambientVolume: 20, ambientContinuePaused: true,
   speechEngine: 'system', speechVoice: '', speechRules: '',

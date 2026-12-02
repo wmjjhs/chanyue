@@ -311,9 +311,9 @@ export function SettingsPanel({ settings: initialSettings, onChange, onClose, bo
       </div>
       <details className="settings-advanced"><summary>高级 · 旧版排版与行数</summary>
         <button type="button" className="text-button" aria-pressed={settings.density === 'legacy'} onClick={() => set('density', 'legacy')}>使用旧版排版</button>
-        <label className="range-label" htmlFor="max-lines">最多显示行数（仅旧版） <output>{settings.maxLines} <small>行</small></output></label>
+        <label className="range-label" htmlFor="max-lines">行数上限（仅旧版） <output>{settings.maxLines} <small>行</small></output></label>
         <input id="max-lines" disabled={settings.density !== 'legacy'} type="range" ref={updateRangeFill} min="2" max={MAX_VISIBLE_LINES} value={settings.maxLines} onChange={e => set('maxLines', Number(e.target.value))} />
-        <p className="field-note">旧版按可用高度分配行距；新密度自动确定可见行数，不使用此上限。调整字号、密度或排版均保留阅读位置；旧版行数参数仍保留。</p>
+        <p className="field-note">默认取最大值，按屏幕高度自动排满、不缩小字号；调低可限制行数。旧版按可用高度分配行距；新密度自动确定可见行数，不使用此上限。调整字号、密度或排版均保留阅读位置；旧版行数参数仍保留。</p>
       </details>
     </section>
     <section className="settings-section" {...panel('guide')}><h3>指引线</h3>

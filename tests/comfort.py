@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright, expect
-from e2e import upload, close_import, assert_reader_layout, position, setting_control, save_settings
+from e2e import upload, close_import, assert_reader_layout, position, setting_control, save_settings, open_page_drawer
 
 ARTIFACTS = Path(__file__).resolve().parents[1] / 'artifacts'
 AMBIENCE = {item['kind']: item for item in json.loads((ARTIFACTS.parent / 'assets/ambience/sources.json').read_text(encoding='utf-8'))['items']}
@@ -184,7 +184,7 @@ def assert_fade(page, engine):
     for key, value in [('trailCurrent', '100'), ('trailRecent', '65'), ('trailMinimum', '25')]:
         expect(setting_control(page, '#'+key)).to_have_value(value)
     save_settings(page)
-    page.get_by_label('跳转页码').fill('3')
+    open_page_drawer(page); page.get_by_label('跳转页码').fill('3')
     page.get_by_role('button', name='跳转', exact=True).click()
     page.get_by_role('button', name='开始', exact=True).click()
     frames = fade_sample(page, 3300)

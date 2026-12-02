@@ -71,7 +71,9 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
   const speechState = useSyncExternalStore(speech.subscribe, speech.getSnapshot);
   const [practiceSource, setPracticeSource] = useState<number | null>(() => book.readingPreference?.mode === 'practice' ? book.practice?.source ?? sourcePosition(documentModel, initialPosition(book, documentModel)) : null);
   const [focused, setFocused] = useState(false);
+  const resumeAfterTools = useRef(false);
   const [quickOpen, setQuickOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [reviewing, setReviewing] = useState(false);
   const [modeOpen, setModeOpen] = useState(false), [modeTarget, setModeTarget] = useState<ReadingPreference['mode'] | null>(null);
   const [modeBusy, setModeBusy] = useState(false), [modeError, setModeError] = useState('');
@@ -98,6 +100,7 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
   const lastSeek = useRef(0);
   const pageInput = useRef<HTMLInputElement>(null);
   const pageLabel = useRef<HTMLSpanElement>(null);
+  const pageBadge = useRef<HTMLSpanElement>(null);
   const [playing, setPlaying] = useState(false);
   const playingRef = useRef(false);
   const playbackIntent = useRef(0);
@@ -189,6 +192,7 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
       ? spoken.active ? spoken.speaking ? '正在听书 · 按句同步' : '正在准备语音…' : spoken.completed ? '本书已听完' : '听书 · 暂停后从当前句重读'
       : `第 ${pages.current} / ${pages.total} 页`;
     if (pageLabel.current && pageLabel.current.textContent !== pageText) pageLabel.current.textContent = pageText;
+    if (pageBadge.current && pageBadge.current.textContent !== pageText) pageBadge.current.textContent = pageText;
     const placeholder = String(pages.current || 1);
     if (pageInput.current && pageInput.current.placeholder !== placeholder) pageInput.current.placeholder = placeholder;
     const sentence = sentenceIndex(latest.current.sentences, manualSource.current ?? sourcePosition(doc, position.current));
@@ -314,7 +318,7 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
   const pause = useCallback(() => { playbackIntent.current++; if (listeningRef.current) speech.pause(); setRunning(false); persist(); }, [persist, setRunning, speech]);
   useEffect(() => { if (blocked) pause(); }, [blocked, pause]);
   useEffect(() => {
-    if (blocked || modeOpen || toolsSource !== null || practiceSource !== null) setQuickOpen(false);
+    if (blocked || modeOpen || toolsSource !== null || practiceSource !== null) { setQuickOpen(false); setDrawerOpen(false); }
   }, [blocked, modeOpen, toolsSource, practiceSource]);
   useLayoutEffect(() => {
     const back = (event: Event) => {
@@ -403,13 +407,15 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
   const onSpeechRate = (rate: number) => speech.setRate(rate);
   const activateText = () => {
     if (blocked || modeOpen || toolsSource !== null || practiceSource !== null || window.getSelection()?.toString()) return;
+    // 专注模式只做一件事：点正文就是暂停/继续，绝不退出专注、也绝不弹出面板。
+    if (focused) { void toggle(); return; }
     if (playingRef.current || listeningRef.current && speech.getSnapshot().active) {
-      pause(); setFocused(false); setQuickOpen(true);
-    } else if (focused) { setFocused(false); setQuickOpen(true); }
-    else if (quickOpen) closeQuick();
+      pause(); setQuickOpen(true);
+    } else if (quickOpen) closeQuick();
     else setQuickOpen(true);
   };
   const openTools = () => {
+    resumeAfterTools.current = playingRef.current || listeningRef.current && speech.getSnapshot().active;
     setQuickOpen(false);
     pause();
     setInitialExcerpt(undefined); setToolsSource(currentSource());
@@ -557,6 +563,7 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
     return () => window.removeEventListener('keydown', handler);
   }, [blocked, modeOpen, toolsSource, practiceSource, toggle, step, focused, revealControls, quickOpen, closeQuick]);
 
+  const focusRunning = listening ? speechState.active : playing;
   const ink = readableInk(settings.pageColor);
   const width = metrics.columns * metrics.cellWidth;
   return <div className={`reader reader-v2${focused ? ' reader-focused' : ''}`} data-reviewing={reviewing && !playing} style={{ background: settings.pageColor, color: ink, '--reader-ink': ink, '--reader-button-text': settings.pageColor, '--cursor-color': settings.cursorTransparent ? 'transparent' : settings.cursorColor } as CSSProperties}>
@@ -566,11 +573,14 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
       <button className="icon-button reader-settings" aria-label="阅读设置" title="阅读设置" onClick={() => { setQuickOpen(false); pause(); onSettings(); }}><SlidersHorizontal size={20} /></button>
     </header>
     <SaveStatus global />
-    {returnPoint && <div className="reader-preview-bar" role="region" aria-label="临时查看"><span>临时查看 · 原进度未改变</span><button disabled={continuing} onClick={returnFromTools}>返回阅读处</button><button disabled={continuing} onClick={() => void continueFromHere()}>{continuing ? '正在保存…' : '从这里继续'}</button></div>}
-    {notice && <p className="reader-notice" role="status">{notice}</p>}
-    {copyText && <label className="tools-manual-copy">手动复制所选文字<textarea readOnly value={copyText} rows={3} onFocus={event => event.currentTarget.select()} /><button onClick={() => setCopyText('')}>收起复制框</button></label>}
-    {selectedExcerpt && toolsSource === null && <div className="reader-selection-actions" role="group" aria-label="所选正文操作"><button onPointerDown={event => event.preventDefault()} onClick={() => { pause(); setInitialExcerpt(selectedExcerpt); setToolsView(value => ({ ...value, tab: 'notes' })); setToolsSource(selectedExcerpt.start); }}>摘录所选</button><button onPointerDown={event => event.preventDefault()} onClick={() => void copySelection()}>复制</button></div>}
-    {focused && <button ref={revealControl} className="focus-restore" aria-label="显示操作区" title="显示操作区（Esc）" onClick={revealControls}><SlidersHorizontal size={19} /><span className="sr-only">显示操作区</span></button>}
+    <div className="reader-context-bar" hidden={focused}>
+      {returnPoint && <div className="reader-preview-bar" role="region" aria-label="临时查看"><span>临时查看 · 原进度未改变</span><button disabled={continuing} onClick={returnFromTools}>返回阅读处</button><button disabled={continuing} onClick={() => void continueFromHere()}>{continuing ? '正在保存…' : '从这里继续'}</button></div>}
+      {notice && <p className="reader-notice" role="status">{notice}</p>}
+      {copyText && <label className="tools-manual-copy">手动复制所选文字<textarea readOnly value={copyText} rows={3} onFocus={event => event.currentTarget.select()} /><button onClick={() => setCopyText('')}>收起复制框</button></label>}
+      {selectedExcerpt && toolsSource === null && <div className="reader-selection-actions" role="group" aria-label="所选正文操作"><button onPointerDown={event => event.preventDefault()} onClick={() => { pause(); setInitialExcerpt(selectedExcerpt); setToolsView(value => ({ ...value, tab: 'notes' })); setToolsSource(selectedExcerpt.start); }}>摘录所选</button><button onPointerDown={event => event.preventDefault()} onClick={() => void copySelection()}>复制</button></div>}
+    </div>
+    {focused && <><button ref={revealControl} className="focus-restore" aria-label="显示操作区" title="显示操作区（Esc）" onClick={revealControls}><SlidersHorizontal size={19} /><span className="sr-only">显示操作区</span></button>
+      <button className="focus-play" aria-label={focusRunning ? '暂停' : '继续阅读'} title="点正文也可以暂停或继续" onClick={() => void toggle()}>{focusRunning ? <Pause size={22} fill="currentColor" /> : <Play size={22} fill="currentColor" />}<span className="sr-only">暂停或继续</span></button></>}
     {listening && speechState.error && <div className="listening-error" role="alert">{speechState.error}<button onClick={() => { revealControls(); void speech.start(); }}>重试听书</button></div>}
     <main className="reading-workspace" ref={space} tabIndex={practiceSource !== null ? -1 : 0} aria-label="阅读正文，按 Enter 显示或收起快捷调整" style={{ position: 'relative', visibility: practiceSource !== null ? 'hidden' : undefined }} aria-hidden={practiceSource !== null}
       onPointerDown={event => {
@@ -613,8 +623,14 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
     </main>
     <div className="reading-under v2-controls" hidden={focused}>
       <div className="line-counter sr-only" ref={counter} aria-live={playing ? 'off' : 'polite'} />
-      <div className="reader-controls"><button className="step-button" ref={previousButton} aria-label={listening || settings.sentenceMode ? '回退一句' : '后退一页'} onClick={() => step(-1)}><SkipBack size={21} /><span>{listening || settings.sentenceMode ? '回退一句' : '后退一页'}</span></button><button className="play-button" disabled={!hasWords} aria-label={listening ? speechState.active ? '暂停听书' : completed ? '重新听书' : '开始听书' : playing ? '停止' : completed ? '重新阅读' : settings.sentenceMode ? '开始本句' : '开始'} onClick={toggle}>{playing ? <Pause size={21} fill="currentColor" /> : completed ? <RotateCcw size={21} /> : <Play size={21} fill="currentColor" />}<span>{listening ? speechState.active ? '暂停听书' : completed ? '重新听书' : '开始听书' : playing ? '停止' : completed ? '重新阅读' : settings.sentenceMode ? '开始本句' : '开始阅读'}</span></button><button className="step-button" ref={nextButton} aria-label={listening || settings.sentenceMode ? '前进一句' : '前进一页'} onClick={() => step(1)}><SkipForward size={21} /><span>{listening || settings.sentenceMode ? '前进一句' : '前进一页'}</span></button></div>
-      <form className="page-navigation" aria-label="页码跳转" onSubmit={event => {
+      <div className="reader-progress" aria-hidden="true"><i ref={progressFill} /></div>
+      <button type="button" className="reader-more" aria-label="页码与跳转" aria-expanded={drawerOpen} aria-controls="reader-drawer" onClick={() => setDrawerOpen(value => !value)}><span ref={pageBadge}>页码</span><ChevronDown size={13} /></button>
+      <div className="reader-controls"><button className="step-button" ref={previousButton} aria-label={listening || settings.sentenceMode ? '回退一句' : '后退一页'} onClick={() => step(-1)}><SkipBack size={21} /><span className="sr-only">{listening || settings.sentenceMode ? '回退一句' : '后退一页'}</span></button><button className="play-button" disabled={!hasWords} aria-label={listening ? speechState.active ? '暂停听书' : completed ? '重新听书' : '开始听书' : playing ? '停止' : completed ? '重新阅读' : settings.sentenceMode ? '开始本句' : '开始'} onClick={toggle}>{playing ? <Pause size={21} fill="currentColor" /> : completed ? <RotateCcw size={21} /> : <Play size={21} fill="currentColor" />}<span>{listening ? speechState.active ? '暂停听书' : completed ? '重新听书' : '开始听书' : playing ? '停止' : completed ? '重新阅读' : settings.sentenceMode ? '开始本句' : '开始阅读'}</span></button><button className="step-button" ref={nextButton} aria-label={listening || settings.sentenceMode ? '前进一句' : '前进一页'} onClick={() => step(1)}><SkipForward size={21} /><span className="sr-only">{listening || settings.sentenceMode ? '前进一句' : '前进一页'}</span></button></div>
+      <div className="reader-entry-actions">
+        <button type="button" ref={quickToggle} className="reader-quick-toggle" aria-label="快捷调整" aria-expanded={quickOpen} aria-controls="reader-quick-panel" onClick={() => { if (quickOpen) closeQuick(); else setQuickOpen(true); }}>调整</button>
+        <button type="button" className="reader-mode-entry" disabled={continuing} aria-label="阅读方式" aria-haspopup="dialog" onClick={openModes}><span>{listening ? '听书' : book.readingPreference?.mode === 'practice' ? '背诵' : '阅读'}</span><ChevronDown size={13} /><span className="sr-only">阅读方式</span></button>
+      </div>
+      <form id="reader-drawer" className="page-navigation reader-drawer" aria-label="页码跳转" hidden={!drawerOpen} onSubmit={event => {
         event.preventDefault();
         const input = pageInput.current;
         if (!input) return;
@@ -626,12 +642,16 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
         <input id="reading-page" ref={pageInput} type="number" inputMode="numeric" enterKeyHint="go" min="1" max={pageCount || 1} step="1" required disabled={!pageCount} onFocus={pause} aria-label="跳转页码" />
         <button type="submit" aria-label="跳转" title="跳转到指定页" disabled={!pageCount}><CornerDownLeft size={16} /></button>
         <span className="reading-progress-label" ref={progressLabel} />
-        <button type="button" ref={quickToggle} className="reader-quick-toggle" aria-expanded={quickOpen} aria-controls="reader-quick-panel" onClick={() => { if (quickOpen) closeQuick(); else setQuickOpen(true); }}>快捷调整</button>
+        <button type="button" className="reader-drawer-quick" onClick={() => { setDrawerOpen(false); setQuickOpen(true); }}>打开快捷调整</button>
       </form>
-      <button type="button" className="reader-mode-entry" disabled={continuing} aria-haspopup="dialog" onClick={openModes}>阅读方式 · {listening ? '听书' : book.readingPreference?.mode === 'practice' ? '背诵' : '阅读'}</button>
-      <div className="reader-progress" aria-hidden="true"><i ref={progressFill} /></div>
     </div>
-    {toolsSource !== null && <ReadingTools book={book} source={toolsSource} initialExcerpt={initialExcerpt} view={toolsView} onViewChange={change => setToolsView(value => ({ ...value, ...change }))} onClose={() => { setToolsSource(null); setInitialExcerpt(undefined); }} onJump={jumpFromTools} canReturn={returnPoint !== null} onReturn={returnFromTools} onPractice={() => requestMode('practice')} onMode={requestMode} onSpeechRate={onSpeechRate} onFocus={() => { setToolsSource(null); setFocused(true); }} />}
+    {toolsSource !== null && <ReadingTools book={book} source={toolsSource} initialExcerpt={initialExcerpt} view={toolsView} onViewChange={change => setToolsView(value => ({ ...value, ...change }))} onClose={() => { setToolsSource(null); setInitialExcerpt(undefined); resumeAfterTools.current = false; }} onJump={jumpFromTools} canReturn={returnPoint !== null} onReturn={returnFromTools} onPractice={() => requestMode('practice')} onMode={requestMode} onSpeechRate={onSpeechRate} onFocus={() => {
+      const shouldResume = resumeAfterTools.current;
+      resumeAfterTools.current = false;
+      setToolsSource(null); setFocused(true);
+      // 打开工具时暂停只是避免遮挡；进入专注必须把阅读意图还给用户。
+      if (shouldResume) void toggle();
+    }} />}
     {practiceSource !== null && <RecitationPanel book={book} source={practiceSource} settings={settings} onSave={practice => onBookState({ practice })} onClose={() => setPracticeSource(null)} onReturnToReading={() => selectMode('reading', 'last')} />}
     {modeOpen && <Modal title="阅读方式" eyebrow={book.title} className="reading-mode-modal" onClose={() => { if (!modeInFlight.current) { setModeOpen(false); setModeTarget(null); } }}>
       {modeError && <p className="error-note" role="alert">{modeError}</p>}

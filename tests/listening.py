@@ -110,9 +110,9 @@ def main():
                 assert page.evaluate('window.__utterances.length')==4 and source(page)==8
                 open_tools(page);page.get_by_role('button',name='进入专注阅读',exact=True).click()
                 expect(page.locator('.reader-header')).not_to_be_visible()
-                assert page.evaluate('window.__utterances.length')==4,'专注阅读不应自动发声'
+                expect(page.get_by_role('button',name='暂停',exact=True)).to_be_in_viewport()
+                page.wait_for_function('() => window.__utterances.length>=5')
                 back(page);expect(page.locator('.reader-header')).to_be_visible()
-                page.get_by_role('button',name='开始听书',exact=True).click();page.wait_for_function('() => window.__utterances.length===5')
                 page.evaluate("window.dispatchEvent(new Event('pagehide'))")
                 expect(page.get_by_role('button',name='开始听书',exact=True)).to_be_visible()
                 page.get_by_role('button',name='返回书架',exact=True).click()
@@ -159,7 +159,7 @@ def main():
                 page.wait_for_function('() => window.__utterances.length>=1')
                 page.get_by_role('button',name='暂停听书',exact=True).click()
                 assert not errors,errors
-                print('PASS',name,'sentence callbacks, pause/replay, skip, independent rate, focus without autoplay, rotation, background, restart, independent progress; completion covered by unit tests; mock TTS not real voice')
+                print('PASS',name,'sentence callbacks, pause/replay, skip, independent rate, focus resumes playback, rotation, background, restart, independent progress; completion covered by unit tests; mock TTS not real voice')
             finally: context.close();browser.close()
 
 

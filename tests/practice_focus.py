@@ -222,9 +222,10 @@ def run(context, engine, url):
     page.set_viewport_size({'width':390,'height':844});assert_reader_layout(page)
     page.get_by_role('button',name='开始',exact=True).click();page.wait_for_timeout(100)
     open_tools(page);page.get_by_role('button',name='进入专注阅读').click()
-    starting=source(page);page.wait_for_timeout(450);assert source(page)==starting
+    starting=source(page);page.wait_for_timeout(450);assert source(page)>starting,'进入专注应恢复被打断的阅读'
+    expect(page.get_by_role('button',name='暂停',exact=True)).to_be_in_viewport()
     page.get_by_role('button',name='显示操作区',exact=True).click()
-    expect(page.get_by_role('button',name='开始',exact=True)).to_be_visible()
+    expect(page.get_by_role('button',name='停止',exact=True)).to_be_visible()
     page.get_by_role('button',name='返回书架').click()
     upload(page,'另一书.txt','其他正文不应继承本书偏好。'.encode());close_import(page)
     page.get_by_role('button',name='阅读《另一书》',exact=True).click()

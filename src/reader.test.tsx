@@ -410,29 +410,36 @@ describe('轻量快捷阅读', () => {
     expect(container.querySelector('.reader-quick-panel')).toBeNull();
   });
 
-  it('专注态点击实际文字恢复操作区，且不自动播放', async () => {
+  it('专注态点正文只切换播放，不退出专注也不弹面板', async () => {
     await renderReader();
     await click('.reader-title-button');
     await click('[data-testid="tools"] button:nth-child(9)');
     expect(container.querySelector('.reader-focused')).toBeTruthy();
+    expect(container.querySelector('.focus-play')).toBeTruthy();
+    expect(container.querySelector('.reader-header').hidden).toBe(true);
     await click('.flowing-text');
-    expect(container.querySelector('.reader-focused')).toBeNull();
-    expect(container.querySelector('.reader-header').hidden).toBe(false);
-    expect(container.querySelector('.reader-quick-panel')).toBeTruthy();
+    expect(container.querySelector('.reader-focused')).toBeTruthy();
+    expect(container.querySelector('.reader-header').hidden).toBe(true);
+    expect(container.querySelector('.reader-quick-panel')).toBeNull();
+    expect(container.querySelector('.play-button').getAttribute('aria-label')).toBe('停止');
+    await click('.flowing-text');
+    expect(container.querySelector('.reader-focused')).toBeTruthy();
     expect(container.querySelector('.play-button').getAttribute('aria-label')).toBe('开始');
   });
 
-  it('进入专注态不自动恢复播放，点正文显示控制区', async () => {
+  it('进入专注态恢复被打断的播放，播放按钮可直接暂停', async () => {
     await renderReader();
     await click('.play-button');
     await click('.reader-title-button');
     await click('[data-testid="tools"] button:nth-child(9)');
     expect(container.querySelector('.reader-focused')).toBeTruthy();
+    expect(container.querySelector('.play-button').getAttribute('aria-label')).toBe('停止');
+    await click('.focus-play');
+    expect(container.querySelector('.reader-focused')).toBeTruthy();
+    expect(container.querySelector('.reader-quick-panel')).toBeNull();
     expect(container.querySelector('.play-button').getAttribute('aria-label')).toBe('开始');
-    await click('.flowing-text');
-    expect(container.querySelector('.reader-focused')).toBeNull();
-    expect(container.querySelector('.reader-quick-panel')).toBeTruthy();
-    expect(container.querySelector('.play-button').getAttribute('aria-label')).toBe('开始');
+    await click('.focus-play');
+    expect(container.querySelector('.play-button').getAttribute('aria-label')).toBe('停止');
   });
 
   it('Esc 和 Android back 优先收起浮层并恢复入口焦点', async () => {

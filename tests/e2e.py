@@ -98,6 +98,14 @@ def reset_settings(page):
     expect(page.locator('.settings-modal')).to_be_visible()
 
 
+def open_page_drawer(page):
+    """页码与跳转收进按需抽屉；重复调用保持展开，不误 toggle 关闭。"""
+    drawer = page.locator('#reader-drawer')
+    if drawer.is_hidden():
+        page.locator('.reader-more').click()
+    expect(drawer).to_be_visible()
+
+
 def finish_upload(page, success=True):
     # PDF 可先展示清理预览，其他格式仍直接返回结果。等待任一真实界面，不猜解析时长。
     pending = page.locator('.import-preview:visible, .import-results li').last
@@ -182,7 +190,7 @@ def assert_reader_layout(page):
             && Math.abs(buttons[1].x-innerWidth/2)<1 && Math.abs((buttons[0].x+buttons[2].x)/2-buttons[1].x)<1
             && Math.max(...buttons.map(p=>p.y))-Math.min(...buttons.map(p=>p.y))<1
             && Math.max(...bottom.map(p=>p.y))-Math.min(...bottom.map(p=>p.y))<1
-            && workspace.height>=innerHeight-210 && band.y<=header.getBoundingClientRect().bottom+8;
+            && workspace.height>=innerHeight-160 && band.y<=header.getBoundingClientRect().bottom+8;
     }''')
     assert page.locator('.reading-glyph > span').evaluate_all('(nodes)=>nodes.every(e=>getComputedStyle(e).transform==="none")')
 
@@ -464,25 +472,25 @@ def assert_pagination(page, engine):
     total = int(band.get_attribute('data-pages'))
     for invalid in ['0', '-1', '1.5', str(total + 1), '']:
         before = position(page)
-        page.get_by_label('跳转页码').fill(invalid)
+        open_page_drawer(page); page.get_by_label('跳转页码').fill(invalid)
         page.get_by_role('button', name='跳转', exact=True).click()
         assert position(page) == before
-        assert not page.get_by_label('跳转页码').evaluate('(e)=>e.checkValidity()')
-    page.get_by_label('跳转页码').fill(str(total))
+        open_page_drawer(page); assert not page.get_by_label('跳转页码').evaluate('(e)=>e.checkValidity()')
+    open_page_drawer(page); page.get_by_label('跳转页码').fill(str(total))
     page.get_by_role('button', name='跳转', exact=True).click()
     expect(band).to_have_attribute('data-page', str(total))
     expect(band).to_have_attribute('data-row', str((total - 1) * 15))
     expect(page.get_by_role('button', name='前进一页')).to_be_disabled()
-    page.get_by_label('跳转页码').fill('3')
-    page.get_by_label('跳转页码').press('Enter')
+    open_page_drawer(page); page.get_by_label('跳转页码').fill('3')
+    open_page_drawer(page); page.get_by_label('跳转页码').press('Enter')
     expect(band).to_have_attribute('data-row', '30')
     page.get_by_role('button', name='开始', exact=True).click()
     page.wait_for_timeout(250)
-    page.get_by_label('跳转页码').focus()
+    open_page_drawer(page); page.get_by_label('跳转页码').focus()
     stopped = position(page)
     page.wait_for_timeout(150)
     assert position(page) == stopped
-    page.get_by_label('跳转页码').fill('2')
+    open_page_drawer(page); page.get_by_label('跳转页码').fill('2')
     page.get_by_role('button', name='跳转', exact=True).click()
     expect(page.get_by_role('button', name='开始', exact=True)).to_be_visible()
     page.evaluate('document.activeElement?.blur()')
@@ -540,11 +548,11 @@ def assert_pagination(page, engine):
     save_settings(page)
     expect(band).to_have_attribute('data-pages', '4')
     for target in [2, 3, 4, 1]:
-        page.get_by_label('跳转页码').fill(str(target))
+        open_page_drawer(page); page.get_by_label('跳转页码').fill(str(target))
         page.get_by_role('button', name='跳转', exact=True).click()
         expect(band).to_have_attribute('data-page', str(target))
         expect(band).to_have_attribute('data-row', str((target - 1) * 2))
-    page.get_by_label('跳转页码').fill('4')
+    open_page_drawer(page); page.get_by_label('跳转页码').fill('4')
     page.get_by_role('button', name='跳转', exact=True).click()
     page.get_by_role('button', name='返回书架').click()
     page.reload()
@@ -665,7 +673,7 @@ def assert_trail_modes(page, engine):
         expect(band).to_have_attribute('data-source', source)
         assert_reader_layout(page)
     for target in ['30', '2', '1']:
-        page.get_by_label('跳转页码').fill(target)
+        open_page_drawer(page); page.get_by_label('跳转页码').fill(target)
         page.get_by_role('button', name='跳转', exact=True).click()
         expect(band).to_have_attribute('data-page', target)
         for row in sample_trails(page)[0]['rows']:
@@ -732,7 +740,7 @@ def assert_anchor_and_spacing(page, engine):
     save_settings(page)
     band=page.locator('.reading-band')
     expect(band).to_have_attribute('data-visible-lines', '30')
-    page.get_by_label('跳转页码').fill('3')
+    open_page_drawer(page); page.get_by_label('跳转页码').fill('3')
     page.get_by_role('button', name='跳转', exact=True).click()
     original = band.get_attribute('data-source')
     pages = band.get_attribute('data-pages')
