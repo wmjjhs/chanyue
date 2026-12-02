@@ -55,6 +55,15 @@ describe('续接摘要与完成历史', () => {
     expect(activityOf({ ...practiceBook, lines: ['新的一段。'], practice }).detail).toBe('第1 / 1段 · 留1遮1');
     join.mockRestore();
   });
+  it('可选自评标记保存备份往返，不影响阅读进度且拒绝坏字段', () => {
+    const practice: PracticeState = { source: 0, span: 1, mask: 'hidden', unit: 'paragraph', reviews: [{ source: 0, unit: 'paragraph', rating: 'again' }] };
+    expect(validateBookState({ practice }, 100).practice).toEqual(practice);
+    const backup = createBackup([{ book: { ...sampleBooks[0], practice }, notes: [] }], defaultSettings);
+    expect(parseBackup(encodeBackup(backup)).books[0].book.practice).toEqual(practice);
+    for (const reviews of [null, {}, [{ source: -1, unit: 'paragraph', rating: 'again' }], [{ source: 0, unit: 'html', rating: 'known' }], [{ source: 0, unit: 'paragraph', rating: 'score' }], [...practice.reviews!, ...practice.reviews!], Array(201).fill(practice.reviews![0])]) {
+      expect(() => validateBookState({ practice: { ...practice, reviews } }, 100)).toThrow();
+    }
+  });
   it('空正文不制造百分比或虚构练习段落', () => {
     expect(activityOf({ ...book, lines: [], readingPreference: preferencesFor(defaultSettings, 'practice') })).toMatchObject({ detail: '暂无可练习段落 · 看全文', progress: null, finished: false });
     expect(activityOf({ ...book, lines: [], readingPreference: preferencesFor(defaultSettings, 'listening') }).progress).toBe(0);

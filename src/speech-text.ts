@@ -60,6 +60,33 @@ export function validatePronunciationRules(value: unknown): PronunciationRule[] 
   return result;
 }
 
+export type PronunciationDiagnostic = { line: number; code: 'format' | 'length' | 'duplicate' | 'limit'; reason: string };
+
+/** 与解析器使用相同过滤条件；保留原始行号，空行不算错误。 */
+export function diagnosePronunciationRules(text: string): { validCount: number; errors: PronunciationDiagnostic[] } {
+  const accepted = new Set<string>();
+  const errors: PronunciationDiagnostic[] = [];
+  text.split(/\r?\n/).forEach((line, index) => {
+    if (!line.trim()) return;
+    const separator = line.indexOf('=');
+    const from = separator > 0 ? line.slice(0, separator).trim() : '';
+    const to = separator > 0 ? line.slice(separator + 1).trim() : '';
+    const report = (code: PronunciationDiagnostic['code'], reason: string) => errors.push({ line: index + 1, code, reason });
+    if (!from || !to || !SAFE_TEXT.test(from) || !SAFE_TEXT.test(to)) {
+      report('format', '请按「原词=读法」填写，两侧只用汉字、字母或数字');
+    } else if (from === to) {
+      report('format', '原词与读法相同，无需替换');
+    } else if (from.length > MAX_PRONUNCIATION_LENGTH || from.length !== to.length) {
+      report('length', `两侧字数必须相同，且每侧不超过 ${MAX_PRONUNCIATION_LENGTH} 个 UTF-16 字符`);
+    } else if (accepted.has(from)) {
+      report('duplicate', '原词重复，仅前面第一条有效规则启用');
+    } else if (accepted.size >= MAX_PRONUNCIATION_RULES) {
+      report('limit', `超过 ${MAX_PRONUNCIATION_RULES} 条上限，此条不会启用`);
+    } else accepted.add(from);
+  });
+  return { validCount: accepted.size, errors };
+}
+
 export function parsePronunciationRules(text: string): PronunciationRule[] {
   return validatePronunciationRules(text.split(/\r?\n/).map(line => {
     const separator = line.indexOf('=');

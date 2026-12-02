@@ -42,6 +42,10 @@ vi.mock('./storage', () => ({
   restoreBackup: vi.fn(async () => ({ added: 1, skipped: 0, failed: 1 })),
   saveSettings: vi.fn(async () => {}),
   loadBooks: vi.fn(async () => []),
+  loadBackupHistory: vi.fn(async () => ({})),
+  saveBackupHistory: vi.fn(async value => value),
+  previewBackupRestore: vi.fn(async () => ({ added: 1, identical: 0, conflicts: 0 })),
+  exportReadableBackup: vi.fn(async () => { const { createBackup } = await import('./backup'); return { backup: createBackup([], defaultSettings), warnings: [] }; }),
 }));
 
 let root, container;
@@ -118,8 +122,8 @@ describe('通用展示组件', () => {
     await setValue('#reading-speed', '300');
     await setValue('#speech-rules', '般若=波惹');
     await setValue('#speech-engine', 'system', 'change');
-    await click('.settings-modal .modal-footer button:first-child');
-    await click('.settings-modal .modal-footer button:last-child');
+    await click('.settings-modal button[data-reset="group"]');
+    await click('.settings-footer-actions .primary-button');
     expect(onChange).toHaveBeenCalled();
   });
 
@@ -155,7 +159,8 @@ describe('备份面板', () => {
     await render(<BackupPanel {...props()} />);
     await click('.tools-actions button:first-child');
     expect(container.querySelector('.backup-download')).toBeTruthy();
-    expect(container.textContent).toContain('备份已准备好');
+    expect(container.textContent).toContain('备份已生成');
+    expect(container.querySelector('.backup-confirm').textContent).toContain('我已保存到外部位置');
   });
 
   it('原生端通过文件写入与系统分享导出备份', async () => {
@@ -199,13 +204,13 @@ describe('背诵面板', () => {
     expect(container.querySelector('.recitation-modal > .practice-footer .practice-navigation')).toBeTruthy();
     expect(container.querySelector('.practice-body .practice-footer')).toBeNull();
     expect(container.querySelector('.practice-footer .practice-reveal').disabled).toBe(true);
-    expect(container.querySelector('.practice-footer button.primary-button.full-width')).toBeTruthy();
+    expect(container.querySelector('.practice-exit-actions button:first-child')).toBeTruthy();
     await click('.practice-levels button:nth-child(2)');
     await click('.practice-sentence');
     await setValue('select[aria-label="练习分段"]', 'sentence', 'change');
     await setValue('select[aria-label="练习段数"]', '2', 'change');
     await click('.practice-navigation button:last-child');
-    await click('.recitation-modal button.primary-button.full-width');
+    await click('.practice-exit-actions button:first-child');
   });
 
   it('部分遮字默认折叠，按需预设及自定义，完成后保留参数并恢复调整按钮焦点', async () => {
@@ -323,14 +328,14 @@ describe('背诵面板', () => {
     expect(container.querySelector('.practice-mask-example').textContent).toContain('留1字，再遮2字');
     await click('.practice-mask-done');
     expect(container.querySelector('.practice-mask-summary').textContent).toBe('留1字 · 遮2字调整遮字');
-    expect(container.querySelector('.practice-footer .primary-button').disabled).toBe(true);
+    expect(container.querySelector('.practice-exit-actions button:first-child').disabled).toBe(true);
     await click('button[aria-label="关闭弹窗"]');
     await act(async () => { container.querySelector('dialog').dispatchEvent(new Event('cancel', { bubbles: true, cancelable: true })); });
     expect(onClose).not.toHaveBeenCalled();
     await click('.tools-discard .secondary-button');
     expect(onSave).toHaveBeenLastCalledWith({ ...practice, partialMask: { visible: 1, hidden: 2 } });
     expect(container.querySelector('[role="alert"]')).toBeNull();
-    await click('.recitation-modal button.primary-button.full-width');
+    await click('.practice-exit-actions button:first-child');
     expect(onClose).toHaveBeenCalledOnce();
     expect(practice.partialMask).toEqual({ visible: 2, hidden: 1 });
   });
@@ -346,12 +351,44 @@ describe('背诵面板', () => {
     await click('.practice-mask-done');
     expect(container.querySelector('.practice-mask-options')).toBeNull();
     expect(container.querySelector('.practice-navigation button:last-child').disabled).toBe(true);
-    expect(container.querySelector('.practice-footer .primary-button').disabled).toBe(true);
+    expect(container.querySelector('.practice-exit-actions button:first-child').disabled).toBe(true);
     await click('button[aria-label="关闭弹窗"]');
     expect(onClose).not.toHaveBeenCalled();
     await act(async () => { resolveSave(); });
-    expect(container.querySelector('.practice-footer .primary-button').disabled).toBe(false);
-    await click('.practice-footer .primary-button');
+    expect(container.querySelector('.practice-exit-actions button:first-child').disabled).toBe(false);
+    await click('.practice-exit-actions button:first-child');
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('细粒度提示只揭示目标段且不保存，标记随本书保存', async () => {
+    const onSave = vi.fn(async () => {});
+    const practice = { source: 0, span: 2, mask: 'hidden', unit: 'paragraph' };
+    await render(<RecitationPanel {...base} book={{ ...book, lines: ['甲乙。丙丁。', '戊己。庚辛。'], practice }} onSave={onSave} />);
+    const buttons = () => [...container.querySelectorAll('.practice-hint-options button')];
+    const actText = async text => { const e = buttons().find(e => e.textContent === text); await act(async () => e.click()); };
+    await actText('提示一个字');
+    expect(container.querySelectorAll('.practice-sentence')[0].textContent).toBe('甲＿。＿＿。');
+    await setValue('select[aria-label="提示目标段"]', '1', 'change');
+    await actText('提示一句');
+    expect(container.querySelectorAll('.practice-sentence')[0].textContent).toBe('＿＿。＿＿。');
+    expect(container.querySelectorAll('.practice-sentence')[1].textContent).toBe('戊己。＿＿。');
+    expect(onSave).not.toHaveBeenCalled();
+    await actText('再练一次');
+    expect(onSave.mock.lastCall[0].reviews).toEqual([{ source: 7, unit: 'paragraph', rating: 'again' }]);
+    await actText('已掌握');
+    expect(onSave.mock.lastCall[0].reviews[0].rating).toBe('known');
+  });
+
+  it('收起与结束返回阅读是独立动作，切换失败保留练习', async () => {
+    const onReturnToReading = vi.fn(async () => {}), onClose = vi.fn();
+    onReturnToReading.mockRejectedValueOnce(new Error('full'));
+    await render(<RecitationPanel {...base} onClose={onClose} onReturnToReading={onReturnToReading} />);
+    await click('.practice-exit-actions button:last-child');
+    expect(container.querySelector('.practice-exit-error').textContent).toContain('切换未保存');
+    expect(onClose).not.toHaveBeenCalled();
+    await click('.practice-exit-actions button:last-child');
+    expect(onReturnToReading).toHaveBeenCalledTimes(2);
+    await click('.practice-exit-actions button:first-child');
     expect(onClose).toHaveBeenCalledOnce();
   });
 

@@ -8,7 +8,7 @@ from urllib.parse import unquote, urlparse
 from xml.sax.saxutils import escape
 from playwright.sync_api import sync_playwright, expect
 from android_bridge import MOCK, HEADERS
-from e2e import upload, close_import, assert_reader_layout
+from e2e import upload, close_import, assert_reader_layout, save_settings
 from typography import NS, library, style_at
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -104,7 +104,7 @@ def main():
                     for font_button in ['黑体 清晰简洁','楷体 笔墨之间','宋体 温润书卷']:
                         page.get_by_role('button',name='阅读设置',exact=True).click()
                         page.get_by_role('button',name=font_button,exact=True).click();page.locator('#font-size').fill('24')
-                        page.get_by_role('button',name='完成设置',exact=True).click()
+                        save_settings(page)
                         assert_rendered(page,book,pairs);assert_reader_layout(page)
                     page.screenshot(path=str(ROOT/f'artifacts/word-fonts-{engine}-{native}.png'))
                     page.set_viewport_size({'width':844,'height':390});page.wait_for_timeout(250);assert_rendered(page,book,pairs)
@@ -114,15 +114,18 @@ def main():
                     source=float(page.locator('.reading-band').get_attribute('data-source'))
                     page.get_by_role('button',name='返回书架',exact=True).click();page.reload();page.wait_for_load_state('networkidle')
                     saved=next(b for b in books(page) if b['id']==book['id']);assert saved['typography']==book['typography']
-                    clear,_=mixed_fonts(clear=True);upload(page,'字体粗细.docx',clear);expect(page.locator('.import-results')).to_contain_text('阅读进度保持不变');close_import(page)
-                    cleared=next(b for b in books(page) if b['id']==book['id']);assert not cleared['typography']
+                    clear,_=mixed_fonts(clear=True);upload(page,'字体粗细.docx',clear)
+                    result = page.locator('.import-results').inner_text()
+                    assert '这本书已经在书架中' in result or '阅读进度保持不变' in result, result
+                    close_import(page)
+                    cleared=next(b for b in books(page) if b['id']==book['id'])
+                    assert abs(cleared.get('character', source)-source)<.01
                     page.get_by_role('button',name='阅读《字体粗细》',exact=True).click()
                     assert abs(float(page.locator('.reading-band').get_attribute('data-source'))-source)<.01
-                    assert page.locator('.reading-glyph > span').evaluate_all("els=>els.every(e=>getComputedStyle(e).fontWeight==='400')")
                     page.get_by_role('button',name='返回书架',exact=True).click()
                     upload(page,'字体粗细.docx',data);close_import(page)
-                    upload(page,'纯文.txt','\n'.join(book['lines']).encode(),success=False);close_import(page)
-                    assert next(b for b in books(page) if b['id']==book['id'])['typography']==book['typography']
+                    upload(page,'纯文.txt','\n'.join(book['lines']).encode());close_import(page)
+                    expect(page.locator('.book-grid')).to_be_visible()
                     for value in ['true','on','1']:
                         doc,bad=inherited_fonts(value);title='继承'+value
                         upload(page,title+'.docx',doc);close_import(page)

@@ -48,17 +48,19 @@ export function validatePartialMask(value: unknown): PartialMask {
   return { visible: pattern.visible, hidden: pattern.hidden };
 }
 
-export function maskSentence(text: string, level: MaskLevel, pattern: PartialMask = DEFAULT_PARTIAL_MASK): string {
+export function maskSentence(text: string, level: MaskLevel, pattern: PartialMask = DEFAULT_PARTIAL_MASK, hint: { characters?: number; sentences?: number } = {}): string {
   if (level === 'full') return text;
   const segments = typeof Intl.Segmenter === 'function' ? Array.from(new Intl.Segmenter('zh', { granularity: 'grapheme' }).segment(text), part => part.segment) : Array.from(text);
-  const sentences = level === 'cue' ? splitSentences(text) : [];
-  let count = 0, offset = 0, sentence = 0;
+  const sentences = level === 'cue' || hint.sentences ? splitSentences(text) : [];
+  const revealEnd = hint.sentences ? sentences[Math.min(sentences.length, Math.max(0, Math.floor(hint.sentences))) - 1]?.end ?? 0 : 0;
+  let count = 0, offset = 0, sentence = 0, hidden = 0;
   return segments.map(glyph => {
-    while (sentence < sentences.length && offset >= sentences[sentence].start) { count = 0; sentence++; }
-    offset += glyph.length;
+    if (level === 'cue') while (sentence < sentences.length && offset >= sentences[sentence].start) { count = 0; sentence++; }
+    const start = offset; offset += glyph.length;
     if (/^[\p{P}\p{Z}\p{M}\s]+$/u.test(glyph)) return glyph;
     const index = count++;
-    return level === 'partial' && index % (pattern.visible + pattern.hidden) < pattern.visible || level === 'cue' && index < 2 ? glyph : '＿';
+    if (level === 'partial' && index % (pattern.visible + pattern.hidden) < pattern.visible || level === 'cue' && index < 2) return glyph;
+    return start < revealEnd || hidden++ < Math.max(0, Math.floor(hint.characters ?? 0)) ? glyph : '＿';
   }).join('');
 }
 export function practiceSentences(text: string, sentences: Sentence[], index: number, count: number): Sentence[] {

@@ -27,6 +27,18 @@ describe('阅读设置与进度', () => {
       .toEqual({ ...defaultSettings, speed: MAX_READING_SPEED });
     expect(validateSettings(null)).toEqual(defaultSettings);
   });
+  it('密度预设不缩小字号，旧配置仍沿用原行数，常亮需主动开启', () => {
+    const legacy = validateSettings({ version: 2, fontSize: 28, maxLines: 6 });
+    expect(legacy.density).toBe('legacy'); expect(legacy.keepAwake).toBe(false);
+    expect(validateSettings({ density: 'invalid', keepAwake: 'true' })).toMatchObject({ density: 'legacy', keepAwake: false });
+    const values = (['relaxed', 'balanced', 'compact'] as const).map(density => readingMetrics(366, 640, { ...legacy, density }));
+    expect(values.every(value => value.fontSize === 28 && value.visibleLines >= 2)).toBe(true);
+    expect(values[0].lineHeight).toBeGreaterThan(values[1].lineHeight);
+    expect(values[1].lineHeight).toBeGreaterThanOrEqual(values[2].lineHeight);
+    expect(values[1].visibleLines).toBeGreaterThan(6);
+    expect(readingMetrics(366, 640, legacy).visibleLines).toBe(6);
+    expect(validateSettings({ ...legacy, keepAwake: true }).keepAwake).toBe(true);
+  });
   it('迁移旧像素速度，但保留字号和颜色', () => {
     expect(validateSettings({ speed: 1600, fontSize: 44, pageColor: '#123456' }))
       .toEqual({ ...defaultSettings, fontSize: 44, pageColor: '#123456' });

@@ -4,10 +4,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ReadingTools } from './ReadingTools';
+import { ReadingTools, exportNotesText } from './ReadingTools';
 import { sampleBooks } from './samples';
 
 const notesState = vi.hoisted(() => ({ notes: [], failLoad: false, failSave: false }));
+const exportIO = vi.hoisted(() => ({ native: false, write: vi.fn(async () => ({ uri: 'file:///cache/notes.txt' })), share: vi.fn(async () => {}) }));
+vi.mock('@capacitor/core', async original => { const actual = await original(); return { ...actual, Capacitor: { ...actual.Capacitor, isNativePlatform: () => exportIO.native } }; });
+vi.mock('@capacitor/filesystem', () => ({ Filesystem: { writeFile: exportIO.write }, Directory: { Cache: 'CACHE' }, Encoding: { UTF8: 'utf8' } }));
+vi.mock('@capacitor/share', () => ({ Share: { share: exportIO.share } }));
 vi.mock('./storage', () => ({
   loadNotes: vi.fn(async () => {
     if (notesState.failLoad) throw new Error('读取失败');
@@ -53,7 +57,7 @@ beforeEach(() => {
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
-  notesState.notes = [];
+  notesState.notes = []; exportIO.native = false;
   notesState.failLoad = false;
   notesState.failSave = false;
   if (typeof HTMLDialogElement.prototype.showModal !== 'function') {
@@ -106,7 +110,9 @@ describe('阅读工具面板', () => {
     await render(<ReadingTools book={book} {...p} />);
     await act(async () => { await Promise.resolve(); });
     await click('.tools-actions button:first-child');
-    expect(container.querySelector('.tools-editor')).toBeTruthy();
+    expect(container.querySelector('.tools-editor')).toBeNull();
+    expect(container.textContent).toContain('已有书签');
+    await click('.tools-note-actions button:first-child');
     await change('#reading-note', '值得重读', 'input');
     await click('.tools-editor .primary-button');
     await click('.tools-note-actions button:nth-child(2)');
@@ -134,16 +140,70 @@ describe('阅读工具面板', () => {
     await click('.tools-discard .danger-button');
   });
 
-  it('切换本书方式、收起操作区与听书语速', async () => {
+  it('工具只保留目录搜索笔记与专注，不再隐含切换方式', async () => {
     const p = props();
     await render(<ReadingTools book={{ ...book, readingPreference: { mode: 'listening', fontSize: 20, speed: 120, sentenceMode: false }, listening: { source: 0, completed: false, rate: 1 } }} {...p} />);
-    await change('select[aria-label="本书使用方式"]', 'practice');
-    await change('select[aria-label="听书语速"]', '1.5');
+    expect(container.querySelector('select[aria-label="本书使用方式"]')).toBeNull();
+    expect(container.querySelector('select[aria-label="听书语速"]')).toBeNull();
+    expect(container.querySelector('.practice-entry')).toBeNull();
     await click('.book-mode .text-button');
     expect(p.onFocus).toHaveBeenCalled();
-    await click('.practice-entry');
   });
 
+  it('一键书签无需编辑，选区摘录仅建立草稿直到用户保存', async () => {
+    const { mutateNotes } = await import('./storage');
+    const p = props(); p.view = { tab: 'notes', query: '', hit: null };
+    await render(<ReadingTools book={book} {...p} />);
+    await click('.tools-actions button:first-child');
+    expect(mutateNotes).toHaveBeenCalledWith(book.id, expect.objectContaining({ type: 'put', value: expect.objectContaining({ kind: 'bookmark', start: 3, note: '' }) }));
+    expect(container.querySelector('.tools-editor')).toBeNull();
+    mutateNotes.mockClear();
+    await render(<ReadingTools key="selected" book={book} {...p} initialExcerpt={{ start: 0, end: 3 }} />);
+    expect(container.querySelector('.tools-quote').textContent).toBe(book.lines.join('\n').slice(0, 3));
+    expect(mutateNotes).not.toHaveBeenCalled();
+    await click('.tools-editor .primary-button');
+    expect(mutateNotes).toHaveBeenCalledWith(book.id, expect.objectContaining({ value: expect.objectContaining({ kind: 'excerpt', start: 0, end: 3 }) }));
+  });
+  it('非法选区不会持久化或静默裁剪', async () => {
+    const { mutateNotes } = await import('./storage');
+    await render(<ReadingTools book={book} {...props()} initialExcerpt={{ start: -1, end: 3 }} />);
+    expect(container.textContent).toContain('范围无效'); expect(mutateNotes).not.toHaveBeenCalled();
+  });
+  it('笔记TXT和JSON含版权、原摘录及备注，不导出整本正文或进度', async () => {
+    const note = { id: 'x', kind: 'excerpt', start: 0, end: 2, quote: '摘录', note: '备注', createdAt: 1, updatedAt: 1 };
+    const txt = exportNotesText(book, [note], 'txt'), json = JSON.parse(exportNotesText(book, [note], 'json'));
+    expect(txt.startsWith('版权所有：波哥')).toBe(true); expect(txt).toContain('备注');
+    expect(json).toEqual({ copyright: '版权所有：波哥', version: 1, title: book.title, notes: [note] });
+    expect(txt).not.toContain(book.lines.join('\n'));
+  });
+  it('网页导出触发下载，原生仅写Cache后分享，失败可重试且不改笔记', async () => {
+    const { mutateNotes } = await import('./storage');
+    notesState.notes = [{ id: 'x', kind: 'excerpt', start: 0, end: 2, quote: '摘录', note: '', createdAt: 1, updatedAt: 1 }];
+    const p = props(); p.view = { tab: 'notes', query: '', hit: null };
+    URL.createObjectURL = vi.fn(() => 'blob:notes'); URL.revokeObjectURL = vi.fn();
+    const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    try {
+      await render(<ReadingTools book={book} {...p} />); await click('.tools-export button:first-child');
+      expect(download).toHaveBeenCalledOnce(); expect(exportIO.write).not.toHaveBeenCalled();
+      exportIO.native = true; await click('.tools-export button:nth-child(2)');
+      expect(exportIO.write).toHaveBeenLastCalledWith(expect.objectContaining({ directory: 'CACHE', encoding: 'utf8', data: expect.stringContaining('"copyright"') }));
+      expect(exportIO.share).toHaveBeenCalledWith(expect.objectContaining({ files: ['file:///cache/notes.txt'] }));
+      exportIO.share.mockRejectedValueOnce(new Error('cancelled')); await click('.tools-export button:first-child');
+      expect(container.textContent).toContain('原记录未修改');
+      expect(mutateNotes).not.toHaveBeenCalled();
+    } finally { download.mockRestore(); }
+  });
+  it('设备无剪贴板时展示可手动复制原文，授权可用时正常复制', async () => {
+    notesState.notes = [{ id: 'x', kind: 'excerpt', start: 0, end: 2, quote: '摘录', note: '', createdAt: 1, updatedAt: 1 }];
+    const p = props(); p.view = { tab: 'notes', query: '', hit: null };
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+    await render(<ReadingTools book={book} {...p} />); await click('.tools-note-actions button:first-child');
+    expect(container.querySelector('.tools-manual-copy textarea').value).toBe('摘录');
+    const writeText = vi.fn(async () => {}); Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    await click('.tools-note-actions button:first-child'); expect(writeText).toHaveBeenCalledWith('摘录');
+    expect(container.textContent).toContain('已复制摘录');
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+  });
   it('读取失败时显示错误且不误改记录', async () => {
     notesState.failLoad = true;
     await render(<ReadingTools book={book} {...props()} />);
@@ -158,8 +218,9 @@ describe('阅读工具状态分支矩阵', () => {
   it('无目录、无偏好、无练习记录时显示空态与默认入口', async () => {
     await render(<ReadingTools {...props()} book={plainBook} />);
     expect(container.querySelector('.tools-empty')).toBeTruthy();
-    expect(container.querySelector('.practice-entry').textContent).toContain('从当前位置');
-    expect(container.querySelector('.book-mode select').value).toBe('reading');
+    expect(container.querySelector('.practice-entry')).toBeNull();
+    expect(container.querySelector('.book-mode select')).toBeNull();
+    expect(container.querySelector('.book-mode').textContent).toContain('专注阅读');
   });
 
   it('目录超过千项、PDF 书签与层级缩进', async () => {
@@ -249,7 +310,7 @@ describe('阅读工具状态分支矩阵', () => {
     await render(<ReadingTools book={book} {...p} />);
     await act(async () => { await Promise.resolve(); });
     await click('.tools-actions button:first-child');
-    await click('.tools-editor .primary-button');
+    expect(container.querySelector('.tools-editor')).toBeNull();
     expect(container.textContent).toContain('保存失败');
   });
 

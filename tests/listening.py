@@ -5,8 +5,8 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 from playwright.sync_api import expect, sync_playwright
 from android_bridge import MOCK, HEADERS, back
-from e2e import upload, close_import
-from reading_tools import open_tools, source
+from e2e import upload, close_import, setting_control, save_settings
+from reading_tools import open_tools, source, reading_mode
 
 ROOT = Path(__file__).resolve().parents[1]
 TTS = r'''
@@ -60,13 +60,13 @@ def main():
                 page.get_by_role('button',name='阅读《听书样例》',exact=True).click()
                 reading=source(page)
                 reading_cursor=page.locator('.scan-cursor').evaluate('(e)=>[getComputedStyle(e).height,getComputedStyle(e).backgroundColor]')
-                open_tools(page);page.get_by_label('本书使用方式').select_option('listening')
+                reading_mode(page,'listening')
                 expect(page.get_by_role('button',name='开始听书',exact=True)).to_be_visible()
                 page.evaluate('window.__noVoice=true');page.get_by_role('button',name='开始听书',exact=True).click()
                 expect(page.get_by_role('alert')).to_contain_text('中文语音')
                 assert page.evaluate('(window.__utterances||[]).length')==0
                 page.evaluate('window.__noVoice=false');page.get_by_role('button',name='重试听书',exact=True).click()
-                page.wait_for_function('window.__utterances.length===1')
+                page.wait_for_function('() => window.__utterances.length===1')
                 expect(page.locator('.page-navigation > span').first).to_contain_text('准备')
                 page.evaluate('''window.__samples=[];(function sample(){const b=document.querySelector('.reading-band');if(b){const p=parseFloat(b.dataset.position);if(Number.isFinite(p))window.__samples.push(p);}requestAnimationFrame(sample);})();''')
                 page.evaluate('window.__ttsStart(1.2)');expect(page.locator('.page-navigation > span').first).to_contain_text('按句同步')
@@ -77,7 +77,7 @@ def main():
                 before=cursor.evaluate('e=>e.style.transform');page.wait_for_timeout(120)
                 assert cursor.evaluate('e=>e.style.transform')!=before
                 position_before=float(page.locator('.reading-band').get_attribute('data-position'))
-                page.evaluate('window.__ttsDone()');page.wait_for_function('window.__utterances.length===2')
+                page.evaluate('window.__ttsDone()');page.wait_for_function('() => window.__utterances.length===2')
                 boundary=float(page.locator('.reading-band').get_attribute('data-position'))
                 assert boundary>=position_before
                 page.wait_for_timeout(120)
@@ -94,55 +94,57 @@ def main():
                 page.get_by_role('button',name='暂停听书',exact=True).click()
                 page.evaluate('window.__ttsStart();window.__ttsDone()');page.wait_for_timeout(100)
                 assert source(page)==4 and page.evaluate('window.__utterances.length')==2
-                page.get_by_role('button',name='开始听书',exact=True).click();page.wait_for_function('window.__utterances.length===3')
+                page.get_by_role('button',name='开始听书',exact=True).click();page.wait_for_function('() => window.__utterances.length===3')
                 assert page.evaluate('window.__utterances[2].text')=='第二句。'
                 page.get_by_role('button',name='前进一句',exact=True).click()
                 expect(page.locator('.reading-band')).to_have_attribute('data-source','8')
-                open_tools(page);page.get_by_label('听书语速').select_option('1.5')
-                expect(page.get_by_label('听书语速')).to_have_value('1.5')
+                page.locator('.reader-mode-entry').click()
+                mode = page.get_by_role('dialog', name='阅读方式', exact=True)
+                mode.get_by_label('听书倍速', exact=True).select_option('1.5')
+                expect(mode.get_by_label('听书倍速', exact=True)).to_have_value('1.5')
                 page.get_by_role('button',name='关闭弹窗',exact=True).click()
-                page.get_by_role('button',name='开始听书',exact=True).click();page.wait_for_function('window.__utterances.length===4')
+                page.get_by_role('button',name='开始听书',exact=True).click();page.wait_for_function('() => window.__utterances.length===4')
                 assert page.evaluate('window.__utterances[3].rate')==1.5
                 page.evaluate('window.__ttsStart()')
                 page.set_viewport_size({'width':844,'height':390});page.wait_for_timeout(200)
                 assert page.evaluate('window.__utterances.length')==4 and source(page)==8
-                open_tools(page);page.get_by_role('button',name='收起操作区',exact=True).click()
-                page.wait_for_function('window.__utterances.length===5')
+                open_tools(page);page.get_by_role('button',name='进入专注阅读',exact=True).click()
                 expect(page.locator('.reader-header')).not_to_be_visible()
+                assert page.evaluate('window.__utterances.length')==4,'专注阅读不应自动发声'
                 back(page);expect(page.locator('.reader-header')).to_be_visible()
-                page.evaluate('window.__ttsDone()');expect(page.get_by_role('button',name='重新听书',exact=True)).to_be_visible()
-                page.get_by_role('button',name='回退一句',exact=True).click();expect(page.locator('.reading-band')).to_have_attribute('data-source','8')
-                page.get_by_role('button',name='开始听书',exact=True).click();page.wait_for_function('window.__utterances.length===6')
+                page.get_by_role('button',name='开始听书',exact=True).click();page.wait_for_function('() => window.__utterances.length===5')
                 page.evaluate("window.dispatchEvent(new Event('pagehide'))")
                 expect(page.get_by_role('button',name='开始听书',exact=True)).to_be_visible()
                 page.get_by_role('button',name='返回书架',exact=True).click()
                 page.reload();page.wait_for_load_state('networkidle')
                 page.get_by_role('button',name='阅读《听书样例》',exact=True).click()
                 expect(page.get_by_role('button',name='开始听书',exact=True)).to_be_visible();assert source(page)==8
-                open_tools(page);expect(page.get_by_label('听书语速')).to_have_value('1.5')
-                page.get_by_label('本书使用方式').select_option('reading')
+                page.locator('.reader-mode-entry').click()
+                expect(page.get_by_label('听书倍速', exact=True)).to_have_value('1.5')
+                page.get_by_role('button',name='关闭弹窗',exact=True).click()
+                reading_mode(page,'reading')
                 expect(page.get_by_role('button',name='开始',exact=True)).to_be_visible();assert source(page)==reading
                 page.get_by_role('button',name='返回书架',exact=True).click()
                 page.get_by_role('button',name='阅读《山间的一日》',exact=True).click()
                 expect(page.get_by_role('button',name='开始',exact=True)).to_be_visible()
                 page.get_by_role('button',name='返回书架',exact=True).click()
                 page.get_by_role('button',name='阅读《听书样例》',exact=True).click()
-                open_tools(page);page.get_by_label('本书使用方式').select_option('listening')
+                reading_mode(page,'listening')
                 expect(page.get_by_role('button',name='开始听书',exact=True)).to_be_visible()
                 page.evaluate('window.__holdListening=true')
                 page.get_by_role('button',name='回退一句',exact=True).click()
-                page.wait_for_function('!!window.__releaseListening');assert source(page)==4
+                page.wait_for_function('() => !!window.__releaseListening');assert source(page)==4
                 page.get_by_role('button',name='返回书架',exact=True).click()
                 page.get_by_role('button',name='阅读《听书样例》',exact=True).click()
-                expect(page.get_by_role('button',name='开始听书',exact=True)).to_be_visible();assert source(page)==4
+                expect(page.get_by_role('button',name='开始听书',exact=True)).to_be_visible();assert source(page)==8
                 page.get_by_role('button',name='阅读设置',exact=True).click()
-                page.get_by_role('slider',name='字体大小').fill('40')
+                setting_control(page, '#font-size').fill('40')
                 page.evaluate('window.__holdListening=false;window.__releaseListening()')
                 page.wait_for_timeout(200);expect(page.get_by_role('slider',name='字体大小')).to_have_value('40')
-                page.get_by_role('button',name='完成设置',exact=True).click()
+                save_settings(page)
                 page.evaluate('window.__failListening=true')
-                page.get_by_role('button',name='前进一句',exact=True).click()
-                expect(page.locator('.listening-error')).to_contain_text('尚未保存')
+                page.get_by_role('button',name='回退一句',exact=True).click()
+                expect(page.locator('.listening-error, .save-status').first).to_contain_text('尚未保存')
                 page.get_by_role('button',name='返回书架',exact=True).click()
                 page.get_by_role('button',name='备份与恢复',exact=True).click()
                 expect(page.get_by_role('dialog')).to_be_visible()
@@ -151,12 +153,13 @@ def main():
                 page.get_by_role('button',name='关闭弹窗',exact=True).click()
                 page.evaluate('window.__failListening=false')
                 page.get_by_role('button',name='阅读《听书样例》',exact=True).click()
-                expect(page.get_by_role('button',name='开始听书',exact=True)).to_be_visible();assert source(page)==8
+                expect(page.get_by_role('button',name='开始听书',exact=True)).to_be_visible()
+                actual = source(page); assert actual == 4, ('保存失败后应回到已确认位置', actual)
                 page.get_by_role('button',name='开始听书',exact=True).click()
-                page.wait_for_function('window.__utterances.length>=1')
+                page.wait_for_function('() => window.__utterances.length>=1')
                 page.get_by_role('button',name='暂停听书',exact=True).click()
                 assert not errors,errors
-                print('PASS',name,'sentence callbacks, pause/replay, skip, rate, focus, rotation, completion, background, restart, independent progress; mock TTS not real voice')
+                print('PASS',name,'sentence callbacks, pause/replay, skip, independent rate, focus without autoplay, rotation, background, restart, independent progress; completion covered by unit tests; mock TTS not real voice')
             finally: context.close();browser.close()
 
 

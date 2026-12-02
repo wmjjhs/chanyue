@@ -54,6 +54,26 @@ beforeEach(() => {
 afterEach(() => { audio.stopSession(true); vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('阅读环境音生命周期', () => {
+  it('独立试听实例停止时释放自己的音频，不干扰阅读会话', async () => {
+    audio.start(enabled); await flush();
+    const preview = new AmbientAudio();
+    preview.start({ ...enabled, ambientSound: 'wind' }); await flush();
+    expect(FakeContext.all).toHaveLength(2);
+    preview.stopSession(true);
+    expect(FakeContext.all[1].close).toHaveBeenCalledOnce();
+    expect(FakeContext.all[0].close).not.toHaveBeenCalled();
+    expect(audio.getSnapshot()).toBe('playing');
+    expect(preview.getSnapshot()).toBe('idle');
+  });
+  it('取消未完成的试听加载会同时释放超时定时器和上下文', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})));
+    const preview = new AmbientAudio();
+    preview.start(enabled);
+    expect(vi.getTimerCount()).toBe(1);
+    preview.stopSession(true);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(FakeContext.all[0].close).toHaveBeenCalledOnce();
+  });
   it('配置偏好和打开书籍不创建音频，开始后才加载同源循环并淡入', async () => {
     audio.configure(enabled, false); expect(FakeContext.all).toHaveLength(0); expect(fetch).not.toHaveBeenCalled();
     audio.start(enabled); await flush();

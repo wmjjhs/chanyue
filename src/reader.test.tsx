@@ -4,13 +4,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import Reader from './Reader';
+import Reader, { sourceSelection } from './Reader';
 import { defaultSettings } from './model';
 import { sampleBooks } from './samples';
 
 const control = vi.hoisted(() => ({
   platform: 'web',
-  speechPause: vi.fn(), speechStart: vi.fn(async () => {}), speechSeek: vi.fn(async () => {}), speechStep: vi.fn(),
+  speechPause: vi.fn(), speechStart: vi.fn(async () => {}), speechSeek: vi.fn(async () => {}), speechStep: vi.fn(), speechRate: vi.fn(async () => {}), speechRestore: vi.fn(), preflight: vi.fn(async () => ({ available: true, neural: false, voices: [] })),
   snapshot: {
     active: false, speaking: false, completed: false, focus: 0, spokenEnd: 3,
     seekId: 0, startedId: 0, duration: 0, rate: 1, source: 0, error: '',
@@ -41,12 +41,12 @@ vi.mock('./listening', () => ({
   SentenceListening: class {
     subscribe = () => () => {};
     getSnapshot = () => control.snapshot;
-    pause = control.speechPause; start = control.speechStart; seek = control.speechSeek; step = control.speechStep;
+    pause = control.speechPause; start = control.speechStart; seek = control.speechSeek; step = control.speechStep; setRate = control.speechRate; restore = control.speechRestore;
   },
   DEFAULT_SPEECH_SPEED: 5,
   adaptiveSpeechSpeed: () => 5, measuredSpeechSpeed: () => 5, smoothSpeechSpeed: () => 5,
 }));
-vi.mock('./system-speech', () => ({ createSystemSpeech: () => ({ prepare: async () => {}, speak: async () => {}, stop: async () => {} }) }));
+vi.mock('./system-speech', () => ({ preflightSpeech: control.preflight, createSystemSpeech: () => ({ prepare: async () => {}, speak: async () => {}, stop: async () => {} }) }));
 vi.mock('./reading-layout', async importOriginal => {
   const actual = await importOriginal();
   return { ...actual, rowAtSource: () => 0 };
@@ -98,8 +98,10 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
   control.platform = 'web';
-  for (const callback of [control.speechPause, control.speechStart, control.speechSeek, control.speechStep]) callback.mockClear();
+  for (const callback of [control.speechPause, control.speechStart, control.speechSeek, control.speechStep, control.speechRate, control.speechRestore, control.preflight]) callback.mockClear();
   control.snapshot = { active: false, speaking: false, completed: false, focus: 0, spokenEnd: 3, seekId: 0, startedId: 0, duration: 0, rate: 1, source: 0, error: '' };
+  HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', ''); };
+  HTMLDialogElement.prototype.close = function () { this.removeAttribute('open'); };
   globalThis.ResizeObserver = class { observe() {} disconnect() {} };
   vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
   vi.stubGlobal('cancelAnimationFrame', vi.fn());
@@ -331,7 +333,8 @@ describe('轻量快捷阅读', () => {
     await click('.reader-quick-toggle');
     await click('.reader-quick-review');
     expect(Number(container.querySelector('.reading-band').dataset.source)).toBe(expected);
-    expect(options.onProgress).toHaveBeenLastCalledWith(expect.objectContaining({ character: expected, completed: false }));
+    expect(options.onProgress).toHaveBeenLastCalledWith(expect.objectContaining({ character: position.completed ? shortBook.lines.join('\n').length : position.character, completed: !!position.completed }));
+    expect(container.querySelector('.reader-preview-bar').textContent).toContain('原进度未改变');
     expect(container.querySelector('.reader-v2').dataset.reviewing).toBe('true');
     expect(container.querySelector('.reader-review-status').textContent).toContain('已回到句首');
     expect(container.querySelector('.play-button').getAttribute('aria-label')).toBe('开始');
@@ -419,13 +422,13 @@ describe('轻量快捷阅读', () => {
     expect(container.querySelector('.play-button').getAttribute('aria-label')).toBe('开始');
   });
 
-  it('专注态播放中点正文恢复并暂停，不需要寻找空白处', async () => {
+  it('进入专注态不自动恢复播放，点正文显示控制区', async () => {
     await renderReader();
     await click('.play-button');
     await click('.reader-title-button');
     await click('[data-testid="tools"] button:nth-child(9)');
     expect(container.querySelector('.reader-focused')).toBeTruthy();
-    expect(container.querySelector('.play-button').getAttribute('aria-label')).toBe('停止');
+    expect(container.querySelector('.play-button').getAttribute('aria-label')).toBe('开始');
     await click('.flowing-text');
     expect(container.querySelector('.reader-focused')).toBeNull();
     expect(container.querySelector('.reader-quick-panel')).toBeTruthy();
@@ -488,10 +491,11 @@ describe('轻量快捷阅读', () => {
     expect(container.querySelector('[aria-label="当前阅读速度"]')).toBeNull();
     expect(container.querySelector('[aria-label="当前听书倍速"]').textContent).toBe('1.0 倍');
     await click('button[aria-label="提高听书倍速"]');
-    expect(control.speechSeek).toHaveBeenLastCalledWith(4, 1.1);
+    expect(control.speechRate).toHaveBeenLastCalledWith(1.1);
     expect(options.onQuickSettings).not.toHaveBeenCalled();
     await click('.reader-quick-review');
-    expect(control.speechSeek).toHaveBeenLastCalledWith(0);
+    expect(control.speechSeek).not.toHaveBeenCalled();
+    expect(container.querySelector('.reader-preview-bar')).toBeTruthy();
     expect(options.onProgress).not.toHaveBeenCalled();
     expect(control.speechStart).not.toHaveBeenCalled();
   });
@@ -512,6 +516,109 @@ describe('轻量快捷阅读', () => {
     await renderReader({ book: { ...shortBook, readingPreference: { mode: 'listening' } } });
     await click('.reader-quick-toggle');
     expect(container.querySelector(`button[aria-label="${label}"]`).disabled).toBe(true);
+  });
+});
+
+describe('阅读方式、临时查看与选区安全', () => {
+  const small = { ...sampleBooks[0], title: '一部有完整长标题的测试书', lines: ['第一句。第二句。第三句。'], character: 8, completed: false, readingPreference: { mode: 'reading', fontSize: 24, speed: 150, sentenceMode: true } };
+  it('单一入口仅三个一级选项，跨模式先选位置，确认才保存且不自动播放', async () => {
+    const options = props({ book: { ...small, listening: { source: 12, completed: true, rate: 1.25 } } });
+    await renderReader(options); await click('.reader-mode-entry');
+    expect(Array.from(container.querySelectorAll('.reader-mode-options button')).map(button => button.textContent)).toEqual(['阅读', '听书', '背诵']);
+    await click('.reader-mode-options button:nth-child(2)');
+    expect(options.onBookState).not.toHaveBeenCalled(); expect(control.speechSeek).not.toHaveBeenCalled();
+    expect(container.querySelector('.reader-mode-location').textContent).toContain('上次位置');
+    await click('.reader-mode-location .secondary-button');
+    expect(options.onBookState).toHaveBeenCalledWith({ readingPreference: { ...small.readingPreference, mode: 'listening' } });
+    expect(control.speechRestore).toHaveBeenCalledWith({ source: 12, completed: true, rate: 1.25 });
+    expect(control.speechStart).not.toHaveBeenCalled(); expect(options.onProgress).not.toHaveBeenCalled();
+  });
+  it('听书采用相同source句首锚点，阅读原进度保持；连续念诵不覆盖raw句末偏好', async () => {
+    const options = props({ book: { ...small, character: 6 } });
+    await renderReader(options); await click('.reader-mode-entry'); await click('.reader-mode-options button:nth-child(2)');
+    await click('.reader-mode-location .primary-button');
+    expect(options.onBookState).toHaveBeenCalledWith(expect.objectContaining({ listening: { source: 4, completed: false, rate: 1 } }));
+    expect(options.onProgress).not.toHaveBeenCalled();
+    await click('.reader-mode-entry'); await click('.reader-reading-presets button');
+    expect(options.onBookState).toHaveBeenLastCalledWith({ readingPreference: { ...small.readingPreference, mode: 'reciting' } });
+  });
+  it('网页或缺中文语音的预检失败不写入模式，可重试进入选择', async () => {
+    const options = props({ book: small });
+    control.preflight.mockRejectedValueOnce(new Error('网页版不能使用设备离线语音'));
+    await renderReader(options); await click('.reader-mode-entry'); await click('.reader-mode-options button:nth-child(2)');
+    expect(container.querySelector('.reading-mode-modal').textContent).toContain('网页版');
+    expect(options.onBookState).not.toHaveBeenCalled(); expect(control.speechStart).not.toHaveBeenCalled();
+    await click('.reader-mode-options button:nth-child(2)'); expect(container.querySelector('.reader-mode-location')).toBeTruthy();
+  });
+  it('查阅和后台不写临时位置，明确继续才提交且返回恢复原完成状态', async () => {
+    const options = props({ book: small }); await renderReader(options);
+    await click('.reader-title-button'); await click('[data-testid="tools"] button:nth-child(2)');
+    expect(container.querySelector('.reading-band').dataset.source).toBe('5');
+    expect(options.onProgress.mock.calls.every(([value]) => value.character === 8)).toBe(true);
+    options.onProgress.mockClear();
+    await act(async () => { window.dispatchEvent(new Event('pagehide')); });
+    expect(options.onProgress).not.toHaveBeenCalled();
+    await click('.reader-preview-bar button:first-of-type');
+    expect(container.querySelector('.reading-band').dataset.source).toBe('8'); expect(options.onProgress).not.toHaveBeenCalled();
+    await click('.reader-title-button'); await click('[data-testid="tools"] button:nth-child(2)'); options.onProgress.mockClear();
+    await click('.reader-preview-bar button:last-of-type');
+    expect(options.onProgress).toHaveBeenCalledWith(expect.objectContaining({ character: 5, completed: false }));
+    expect(container.querySelector('.reader-preview-bar')).toBeNull();
+  });
+  it('听书临时查看不seek，提交失败可返回原听书点', async () => {
+    control.snapshot = { ...control.snapshot, source: 8, focus: 8 };
+    const options = props({ book: { ...small, readingPreference: { ...small.readingPreference, mode: 'listening' } }, onBookState: vi.fn(async () => { throw new Error('disk'); }) });
+    await renderReader(options); await click('.reader-title-button'); await click('[data-testid="tools"] button:nth-child(2)');
+    await click('.reader-preview-bar button:last-of-type');
+    expect(control.speechSeek).not.toHaveBeenCalled(); expect(control.speechRestore).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('仍可返回');
+    await click('.reader-preview-bar button:first-of-type'); expect(container.querySelector('.reading-band').dataset.source).toBe('8');
+    expect(options.onProgress).not.toHaveBeenCalled();
+  });
+  it('明确开始等待保存期间进入后台，保存完成也不能迟到发声', async () => {
+    let resolve!: () => void;
+    control.snapshot = { ...control.snapshot, source: 8, focus: 8 };
+    const options = props({ book: { ...small, readingPreference: { ...small.readingPreference, mode: 'listening' } }, onBookState: vi.fn(() => new Promise<void>(yes => { resolve = yes; })) });
+    await renderReader(options); await click('.reader-title-button'); await click('[data-testid="tools"] button:nth-child(2)');
+    await click('.play-button');
+    await act(async () => { window.dispatchEvent(new Event('pagehide')); resolve(); });
+    expect(control.speechStart).not.toHaveBeenCalled(); expect(control.speechRestore).toHaveBeenCalled();
+  });
+  it('标题包含完整书名，视觉字span不重复读，提供非live当前正文', async () => {
+    await renderReader({ book: small });
+    expect(container.querySelector('.reader-title-button').getAttribute('aria-label')).toContain(small.title);
+    expect(container.querySelector('.reader-title-button').title).toBe(small.title);
+    expect(container.querySelector('.flowing-text').getAttribute('aria-hidden')).toBe('true');
+    const readable = container.querySelector('[aria-label="当前显示正文"]');
+    expect(readable.textContent).toBe('第三句。'); expect(readable.hasAttribute('aria-live')).toBe(false);
+  });
+  it('选区按source取原文，跨缺失正文或半代理对拒绝而不修改原文', () => {
+    const original = '甲😀乙丙。', root = document.createElement('div'); document.body.append(root);
+    const add = (source, value) => { const glyph = document.createElement('span'); glyph.className = 'reading-glyph'; glyph.dataset.source = String(source); glyph.textContent = value; root.append(glyph); return glyph.firstChild; };
+    const first = add(0, '甲'), emoji = add(1, '😀'), last = add(4, '丙');
+    const selection = window.getSelection(), range = document.createRange();
+    try {
+      range.setStart(first, 0); range.setEnd(emoji, 2); selection.removeAllRanges(); selection.addRange(range);
+      expect(sourceSelection(root, selection, original)).toEqual({ start: 0, end: 3 });
+      range.setEnd(last, 1); expect(() => sourceSelection(root, selection, original)).toThrow('未显示');
+      range.setStart(emoji, 1); range.setEnd(emoji, 2); expect(() => sourceSelection(root, selection, original)).toThrow('不能拆开');
+      expect(root.textContent).toBe('甲😀丙');
+    } finally { selection.removeAllRanges(); root.remove(); }
+  });
+  it('常亮不支持时温和提示，不影响开始阅读', async () => {
+    Object.defineProperty(navigator, 'wakeLock', { configurable: true, value: undefined });
+    await renderReader({ book: small, settings: { ...defaultSettings, keepAwake: true } });
+    expect(container.textContent).toContain('不支持屏幕常亮');
+    await click('.play-button'); expect(container.querySelector('.play-button').getAttribute('aria-label')).toBe('停止');
+  });
+  it('后台释放屏幕常亮且不会自动开始阅读', async () => {
+    const release = vi.fn(async () => {}), request = vi.fn(async () => ({ release }));
+    Object.defineProperty(navigator, 'wakeLock', { configurable: true, value: { request } });
+    await renderReader({ book: small, settings: { ...defaultSettings, keepAwake: true } });
+    expect(request).toHaveBeenCalledWith('screen');
+    await act(async () => { window.dispatchEvent(new Event('pagehide')); }); expect(release).toHaveBeenCalledOnce();
+    expect(container.querySelector('.play-button').getAttribute('aria-label')).toBe('开始');
+    Object.defineProperty(navigator, 'wakeLock', { configurable: true, value: undefined });
   });
 });
 

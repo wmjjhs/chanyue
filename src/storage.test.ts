@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const helper = vi.hoisted(() => {
   const state = {
     stores: new Map(),
+    preferences: new Map(),
     options: undefined,
     failOpen: false,
     failAdd: false,
@@ -65,6 +66,11 @@ vi.mock('@capacitor/core', () => ({
   },
 }));
 
+vi.mock('@capacitor/preferences', () => ({ Preferences: {
+  get: vi.fn(async ({ key }) => ({ value: helper.state.preferences.get(key) ?? null })),
+  set: vi.fn(async ({ key, value }) => { helper.state.preferences.set(key, value); }),
+} }));
+
 vi.mock('./native-storage', () => ({
   deleteNativeBook: vi.fn(async () => {}),
   loadNativeBooks: vi.fn(async () => []),
@@ -75,19 +81,23 @@ vi.mock('./native-storage', () => ({
   loadNativeNotes: vi.fn(async () => []),
   mutateNativeNotes: vi.fn(async () => []),
   exportNativeBackup: vi.fn(async () => ({})),
+  exportReadableNativeBackup: vi.fn(async () => ({ backup: {}, warnings: [] })),
+  previewNativeRestore: vi.fn(async () => ({ added: 0, identical: 0, conflicts: 0 })),
   restoreNativeBackup: vi.fn(async () => ({ added: 0, skipped: 0, failed: 0 })),
   saveNativeBookState: vi.fn(async () => ({})),
 }));
 
 import {
   loadBooks, saveBook, savePosition, saveBookState, deleteBook,
-  loadNotes, mutateNotes, loadSettings, saveSettings, exportBackup, restoreBackup,
+  loadNotes, mutateNotes, loadSettings, saveSettings, exportBackup, exportReadableBackup, previewBackupRestore, restoreBackup, loadBackupHistory, saveBackupHistory,
 } from './storage';
-import { loadNativeBooks } from './native-storage';
+import { loadNativeBooks, loadNativeSettings, exportNativeBackup, exportReadableNativeBackup, previewNativeRestore } from './native-storage';
+import { parseBackup, encodeBackup } from './backup';
 import { defaultSettings } from './model';
 
 beforeEach(() => {
   helper.state.stores.clear();
+  helper.state.preferences.clear();
   helper.state.failOpen = false;
   helper.state.failAdd = false;
   helper.state.failPut = '';
@@ -262,6 +272,83 @@ describe('浏览器 IndexedDB 书库', () => {
     expect((await loadBooks()).some(value => value.id === 'missing-book')).toBe(false);
   });
 
+  it('损坏设置回退默认且保留原记录，完整导出复用同一容错路径', async () => {
+    await loadBooks();
+    localStorage.setItem('chanyue-settings', '{bad settings');
+    const warning = vi.fn();
+    expect(await loadSettings(warning)).toEqual(defaultSettings);
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('默认设置'));
+    warning.mockClear();
+    const backup = await exportBackup(warning);
+    expect(backup.books).toHaveLength(3);
+    expect(backup.settings).toEqual(defaultSettings);
+    expect(warning).toHaveBeenCalledOnce();
+    expect(localStorage.getItem('chanyue-settings')).toBe('{bad settings');
+    localStorage.removeItem('chanyue-settings'); warning.mockClear();
+    await exportBackup(warning); expect(warning).not.toHaveBeenCalled();
+  });
+  it('完整备份拒绝损坏正文和笔记，应急备份保留可读正文与健康笔记并明确漏项', async () => {
+    const [book, other, damaged] = await loadBooks();
+    const note = { id: 'safe-note', kind: 'bookmark', start: 1, end: 1, quote: '', note: '保留', createdAt: 1, updatedAt: 1 };
+    await mutateNotes(other.id, { type: 'put', value: note });
+    helper.state.stores.get('books').set(damaged.id, { ...damaged, lines: [] });
+    helper.state.stores.get('notes').set(book.id, [{ invalid: true }]);
+    await expect(exportBackup()).rejects.toThrow('完整备份');
+    const result = await exportReadableBackup();
+    expect(result.backup.books).toHaveLength(2);
+    expect(result.backup.books.find(entry => entry.book.id === other.id).notes).toEqual([note]);
+    expect(result.backup.books.find(entry => entry.book.id === book.id).notes).toEqual([]);
+    expect(result.warnings.join(' ')).toContain(damaged.id);
+    expect(result.warnings.join(' ')).toContain(book.title);
+    expect(result.warnings.join(' ')).toContain('未保存');
+    expect(parseBackup(encodeBackup(result.backup)).recovery).toEqual({ incomplete: true, warnings: result.warnings });
+    expect(helper.state.stores.get('books').get(damaged.id).lines).toEqual([]);
+    expect(helper.state.stores.get('notes').get(book.id)).toEqual([{ invalid: true }]);
+  });
+  it('应急读取单独坏进度回退正文位置，不伪称完整或静默清理孤立记录', async () => {
+    const [book] = await loadBooks();
+    helper.state.stores.get('positions').set(book.id, { id: book.id, character: -1 });
+    helper.state.stores.get('notes').set('orphan-book', []);
+    await expect(exportBackup()).rejects.toThrow('完整备份');
+    const result = await exportReadableBackup();
+    expect(result.backup.books.find(entry => entry.book.id === book.id).book.character).toBe(book.character);
+    expect(result.warnings.join(' ')).toContain('位置记录损坏');
+    expect(result.warnings.join(' ')).toContain('orphan-book');
+    expect(helper.state.stores.get('notes').has('orphan-book')).toBe(true);
+  });
+  it('恢复预览与正式恢复分类一致，标名副本往返后重复恢复幂等', async () => {
+    await loadBooks();
+    const backup = await exportBackup();
+    backup.books[0].book.character = 2.5;
+    expect(await previewBackupRestore(backup)).toEqual({ added: 0, identical: 2, conflicts: 1 });
+    expect(await restoreBackup(backup)).toEqual({ added: 1, skipped: 2, failed: 0 });
+    const copy = (await loadBooks()).find(book => book.restoreSource);
+    expect(copy.title).toContain('恢复副本');
+    expect(await previewBackupRestore(backup)).toEqual({ added: 0, identical: 3, conflicts: 0 });
+    expect(await restoreBackup(backup)).toEqual({ added: 0, skipped: 3, failed: 0 });
+  });
+  it('备份历史只在显式保存调用时持久化，损坏历史回退且不污染书籍设置', async () => {
+    expect(await loadBackupHistory()).toEqual({});
+    await loadBooks(); await exportBackup();
+    expect(await loadBackupHistory()).toEqual({});
+    await saveBackupHistory({ generatedAt: 100, generatedKind: 'readable' });
+    expect(await loadBackupHistory()).toEqual({ generatedAt: 100, generatedKind: 'readable' });
+    await saveBackupHistory({ generatedAt: 100, generatedKind: 'readable', confirmedAt: 200, confirmedGeneratedAt: 100 });
+    expect(await loadBackupHistory()).toMatchObject({ confirmedAt: 200, confirmedGeneratedAt: 100 });
+    expect(await loadSettings()).toEqual(defaultSettings);
+    localStorage.setItem('chanyue-backup-history-v1', '{bad');
+    expect(await loadBackupHistory()).toEqual({});
+  });
+  it('原生备份历史使用 Preferences，不依赖 Web localStorage', async () => {
+    helper.state.native = true;
+    const history = { generatedAt: 100, generatedKind: 'complete', confirmedAt: 200, confirmedGeneratedAt: 100 };
+    await saveBackupHistory(history);
+    expect(await loadBackupHistory()).toEqual(history);
+    expect(helper.state.preferences.has('chanyue-backup-history-v1')).toBe(true);
+    expect(localStorage.getItem('chanyue-backup-history-v1')).toBeNull();
+    helper.state.preferences.set('chanyue-backup-history-v1', '{broken');
+    expect(await loadBackupHistory()).toEqual({});
+  });
   it('原生平台把所有读写委托给原生适配器', async () => {
     await loadBooks();
     const backup = await exportBackup();
@@ -277,6 +364,13 @@ describe('浏览器 IndexedDB 书库', () => {
     await saveSettings(defaultSettings);
     await exportBackup();
     await restoreBackup(backup);
-    expect(loadNativeBooks).toHaveBeenCalled();
+    const warning = vi.fn();
+    await loadBooks(warning); await loadSettings(warning); await exportBackup(warning);
+    await exportReadableBackup(); await previewBackupRestore(backup);
+    expect(loadNativeBooks).toHaveBeenCalledWith(warning);
+    expect(loadNativeSettings).toHaveBeenCalledWith(warning);
+    expect(exportNativeBackup).toHaveBeenCalledWith(warning);
+    expect(exportReadableNativeBackup).toHaveBeenCalled();
+    expect(previewNativeRestore).toHaveBeenCalled();
   });
 });

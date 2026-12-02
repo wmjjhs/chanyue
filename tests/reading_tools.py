@@ -2,6 +2,7 @@
 import io
 import json
 import mimetypes
+import re
 import sys
 import zipfile
 from pathlib import Path
@@ -50,10 +51,37 @@ def source(page):
 
 
 def open_tools(page, tab=None):
-    page.get_by_role('button', name='目录、搜索与书签', exact=True).click()
+    page.locator('.reader-title-button').click()
     expect(page.get_by_role('dialog')).to_be_visible()
     if tab:
         page.get_by_role('tab', name=tab, exact=True).click()
+
+
+def reading_mode(page, value, location='last'):
+    """仅通过单一方式入口及真实位置选择切换，不隐含开始播放。"""
+    page.locator('.reader-mode-entry').click()
+    dialog = page.get_by_role('dialog', name='阅读方式', exact=True)
+    expect(dialog).to_be_visible()
+    if value == 'reciting':
+        dialog.locator('.reader-reading-presets summary').click()
+        dialog.get_by_role('button', name='连续念诵预设', exact=True).click()
+    else:
+        dialog.locator('.reader-mode-options').get_by_role('button', name={'reading': '阅读', 'listening': '听书', 'practice': '背诵'}[value], exact=True).click()
+    # 本 helper 的 listening 调用用于具备 mock native 能力的测试；网页不支持由专项用例断言。
+    if value != 'practice':
+        page.wait_for_function('''() => !document.querySelector('.reading-mode-modal') || document.querySelector('.reader-mode-location') || document.querySelector('.reading-mode-modal [role="alert"]')''')
+        choice = dialog.locator('.reader-mode-location')
+        if choice.is_visible():
+            choice.locator('.primary-button' if location == 'current' else '.secondary-button').click()
+        expect(dialog).to_have_count(0)
+    else:
+        expect(page.get_by_role('dialog', name='小段背诵', exact=True)).to_be_visible()
+    if value == 'listening':
+        expect(page.locator('.play-button')).to_have_attribute('aria-label', re.compile('开始听书|重新听书'))
+
+
+def saved_position(page, book_id):
+    return page.evaluate('''id=>new Promise((resolve,reject)=>{const r=indexedDB.open('chanyue-library');r.onerror=()=>reject(r.error);r.onsuccess=()=>{const db=r.result,tx=db.transaction('positions'),q=tx.objectStore('positions').get(id);q.onsuccess=()=>resolve(q.result||{});q.onerror=()=>reject(q.error);tx.oncomplete=()=>db.close();};})''', book_id)
 
 
 def saved_notes(page, book_id):
@@ -103,12 +131,19 @@ def assert_tools(page, label):
     expect(page.locator('.tools-note')).to_have_count(1)
     assert source(page) == start
     page.get_by_role('button', name='记住当前位置').click()
-    page.locator('#reading-note').fill('记住这里')
-    page.get_by_role('button', name='保存到本书').click(); expect(page.locator('.tools-note')).to_have_count(2)
+    expect(page.locator('.tools-note')).to_have_count(2)
+    expect(page.locator('.tools-editor')).to_have_count(0)
     notes = saved_notes(page, book['id']); assert len(notes) == 2
     bookmark = next(n for n in notes if n['kind'] == 'bookmark'); excerpt = next(n for n in notes if n['kind'] == 'excerpt')
-    assert abs(bookmark['start'] - start) < .01 and excerpt['quote'] == '搜索锚点'
+    assert bookmark['start'] == int(start) and excerpt['quote'] == '搜索锚点' and bookmark['note'] == ''
+    bookmark_row = page.locator('.tools-note').filter(has=page.locator('.tools-result small', has_text='书签'))
+    bookmark_row.get_by_role('button', name='编辑', exact=True).click()
+    page.locator('#reading-note').fill('记住这里')
+    page.get_by_role('button', name='保存到本书').click()
     page.get_by_role('button', name='记住当前位置').click()
+    expect(page.locator('.tools-notice')).to_contain_text('已有书签')
+    expect(page.locator('.tools-editor')).to_have_count(0)
+    bookmark_row.get_by_role('button', name='编辑', exact=True).click()
     expect(page.locator('#reading-note')).to_have_value('记住这里')
     page.locator('#reading-note').fill('改过备注')
     page.get_by_role('button', name='保存到本书').click(); expect(page.locator('.tools-note')).to_have_count(2)
@@ -161,12 +196,78 @@ def assert_tools(page, label):
     print('PASS', label, 'Word/PDF directory, search, return position, bookmark/excerpt CRUD, selection, persistence, same-text update, deletion isolation, safe text and clean layout', flush=True)
 
 
+def assert_mode_preview(page, label):
+    upload(page, '临时查看闭环.txt', '甲句起点。\n乙句临时查看。\n丙句明确继续。'.encode()); close_import(page)
+    book = next(b for b in library(page) if b['title'] == '临时查看闭环')
+    page.get_by_role('button', name='阅读《临时查看闭环》', exact=True).click()
+    page.locator('.reader-mode-entry').click()
+    mode = page.get_by_role('dialog', name='阅读方式', exact=True)
+    expect(mode.locator('.reader-mode-options button')).to_have_text(['阅读', '听书', '背诵'])
+    mode.get_by_role('button', name='听书', exact=True).click()
+    # 浏览器/无原生桥壳都应在选择入口报出能力限制，不能先改模式再等“开始”。
+    expect(mode.get_by_role('alert')).to_contain_text('网页版')
+    assert saved_position(page, book['id']).get('readingPreference', {}).get('mode', 'reading') == 'reading'
+    expect(page.get_by_role('button', name='开始听书', exact=True)).to_have_count(0)
+    mode.get_by_role('button', name='关闭弹窗', exact=True).click()
+    original = source(page)
+    open_tools(page, '搜索'); page.locator('#book-search').fill('乙句')
+    expect(page.locator('.search-result')).to_have_count(1); page.locator('.search-result').click()
+    expect(page.locator('.reader-preview-bar')).to_contain_text('原进度未改变')
+    assert source(page) != original
+    page.evaluate("window.dispatchEvent(new Event('pagehide'))")
+    assert saved_position(page, book['id']).get('character', 0) == original
+    page.get_by_role('button', name='返回书架', exact=True).click()
+    page.reload(); page.wait_for_load_state('networkidle')
+    page.get_by_role('button', name='阅读《临时查看闭环》', exact=True).click()
+    assert source(page) == original
+    expect(page.locator('.reader-preview-bar')).to_have_count(0)
+    open_tools(page, '搜索'); page.locator('#book-search').fill('丙句')
+    expect(page.locator('.search-result')).to_have_count(1); page.locator('.search-result').click()
+    chosen = source(page)
+    page.get_by_role('button', name='从这里继续', exact=True).click()
+    expect(page.locator('.reader-preview-bar')).to_have_count(0)
+    expect(page.get_by_role('button', name='开始', exact=True)).to_be_visible()
+    page.get_by_role('button', name='返回书架', exact=True).click()
+    page.reload(); page.wait_for_load_state('networkidle')
+    page.get_by_role('button', name='阅读《临时查看闭环》', exact=True).click(); assert source(page) == chosen
+    open_tools(page, '书签·摘录'); page.get_by_role('button', name='摘录当前句').click()
+    page.locator('#reading-note').fill('独立导出备注'); page.get_by_role('button', name='保存到本书').click()
+    expect(page.locator('.tools-note')).to_have_count(1)
+    for format_name in ['TXT', 'JSON']:
+        with page.expect_download() as pending:
+            page.get_by_role('button', name='导出 ' + format_name, exact=True).click()
+        payload = Path(pending.value.path()).read_text(encoding='utf-8')
+        assert '独立导出备注' in payload
+        if format_name == 'JSON':
+            exported = json.loads(payload)
+            assert exported['copyright'] == '版权所有：波哥' and len(exported['notes']) == 1
+            assert 'listening' not in exported and 'lines' not in exported
+        else:
+            assert payload.startswith('版权所有：波哥')
+    page.get_by_role('button', name='关闭弹窗', exact=True).click()
+    page.get_by_role('button', name='返回书架', exact=True).click()
+    # 真实滚动和卡片点击；回到书架恢复当时偏移而不是总回到顶部。
+    page.evaluate('window.scrollTo(0, document.documentElement.scrollHeight)')
+    cards = page.locator('.book-card button[aria-label^="阅读《"]')
+    target = cards.last
+    target.scroll_into_view_if_needed()
+    target_name = target.get_attribute('aria-label')
+    offset = page.evaluate('scrollY')
+    assert offset > 0, '此场景应有足够书籍形成书架滚动'
+    target.click(); expect(page.locator('.reading-band')).to_be_visible()
+    page.get_by_role('button', name='返回书架', exact=True).click()
+    page.wait_for_function('(expected)=>Math.abs(scrollY-expected)<2', arg=offset)
+    expect(page.get_by_role('button', name=target_name, exact=True)).to_have_count(1)
+    assert page.locator('.book-card button[aria-label^="阅读《"]').evaluate_all('es => es.some(e => { const r=e.getBoundingClientRect(); return r.top>=0 && r.bottom<=innerHeight; })')
+    print('PASS', label, 'web speech entry preflight, preview/background/reopen isolation, explicit commit, independent note exports and library scroll restore', flush=True)
+
+
 def assert_failures(page, label):
     upload(page, '保存故障.txt', ('第一句正常的正文。\n第二句用于选择摘录。\n' * 200).encode()); close_import(page)
     book = next(b for b in library(page) if b['title'] == '保存故障')
     page.get_by_role('button', name='阅读《保存故障》', exact=True).click()
     open_tools(page, '书签·摘录')
-    page.get_by_role('button', name='记住当前位置').click(); page.locator('#reading-note').fill('失败后应保留草稿')
+    page.get_by_role('button', name='摘录当前句').click(); page.locator('#reading-note').fill('失败后应保留草稿')
     page.evaluate('''()=>{window.__put=IDBObjectStore.prototype.put;IDBObjectStore.prototype.put=function(...args){if(this.name==='notes')throw new DOMException('disk full','QuotaExceededError');return window.__put.apply(this,args);};}''')
     page.get_by_role('button', name='保存到本书').click()
     expect(page.get_by_role('alert')).to_contain_text('保存失败')
@@ -206,7 +307,7 @@ def assert_conflicts(page, label):
     page.get_by_role('button', name='阅读《多窗口笔记》', exact=True).click()
     open_tools(page, '书签·摘录')
     page.get_by_role('button', name='记住当前位置').click()
-    page.get_by_role('button', name='保存到本书').click(); expect(page.locator('.tools-note')).to_have_count(1)
+    expect(page.locator('.tools-note')).to_have_count(1)
     other = page.context.new_page()
     try:
         other.goto(page.url); other.wait_for_load_state('networkidle')
@@ -229,7 +330,7 @@ def assert_conflicts(page, label):
         expect(other.locator('#reading-note')).to_have_value('不能复活记录')
         assert saved_notes(page, book['id']) == []
         other.get_by_role('button', name='关闭弹窗').click(); other.get_by_role('button', name='放弃并关闭').click()
-        page.get_by_role('button', name='记住当前位置').click(); page.get_by_role('button', name='保存到本书').click()
+        page.get_by_role('button', name='记住当前位置').click()
         expect(page.locator('.tools-note')).to_have_count(1)
         open_tools(other, '书签·摘录'); other.get_by_role('button', name='删除', exact=True).click()
         page.get_by_role('button', name='编辑', exact=True).click(); page.locator('#reading-note').fill('过期删除不能移除')
@@ -441,7 +542,7 @@ def assert_migration(browser, device, url):
         expect(page.locator('.book-card')).to_have_count(1)
         page.get_by_role('button',name='阅读《旧书迁移》',exact=True).click()
         assert abs(source(page)-5.25)<.01
-        open_tools(page,'书签·摘录'); page.get_by_role('button',name='记住当前位置').click();page.get_by_role('button',name='保存到本书').click();expect(page.locator('.tools-note')).to_have_count(1)
+        open_tools(page,'书签·摘录'); page.get_by_role('button',name='记住当前位置').click();expect(page.locator('.tools-note')).to_have_count(1)
         assert len(saved_notes(page,'legacy-book'))==1
         assert len(library(page))==1
         print('PASS IndexedDB v2 -> v3 preserves book, settings-independent progress and creates notes store',flush=True)
@@ -477,6 +578,7 @@ def main():
                 assert_conflicts(page, engine.name + ('-native' if native else ''))
                 assert_usability(page, engine.name + ('-native' if native else ''))
                 assert_input_selection(page, engine.name + ('-native' if native else ''))
+                assert_mode_preview(page, engine.name + ('-native' if native else ''))
                 if not native: assert_migration(browser, p.devices['iPhone 13'], url)
                 assert not errors, errors
             finally:

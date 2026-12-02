@@ -2,10 +2,22 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
+import { statSync } from 'node:fs';
+import packageInfo from './package.json' with { type: 'json' };
+
+const ambienceFiles = ['rain', 'wind', 'stream'].map(kind => `ambience/${kind}.wav`);
+const maxCachedBytes = 11000000;
 
 export default defineConfig(({ mode }) => ({
+  define: {
+    'import.meta.env.VITE_APP_VERSION': JSON.stringify(packageInfo.version),
+    'import.meta.env.VITE_BUILD_ID': JSON.stringify(process.env.GITHUB_SHA?.slice(0, 7) ?? new Date().toISOString().slice(0, 16).replace('T', ' ')),
+  },
   plugins: [
     react(),
+    { name: 'offline-audio-budget', apply: 'build', buildStart() {
+      for (const file of ambienceFiles) if (statSync(`public/${file}`).size > maxCachedBytes) throw new Error(`离线资源超出缓存上限：${file}，请先调整缓存预算，不能发布缺失的离线包。`);
+    } },
     mode === 'native' ? {
       name: 'native-offline-policy',
       transformIndexHtml() {
@@ -35,7 +47,11 @@ export default defineConfig(({ mode }) => ({
       },
       workbox: {
         globPatterns: ['**/*.{js,mjs,css,html,svg,png,bcmap,pfb,ttf,wasm,wav}'],
-        maximumFileSizeToCacheInBytes: 11000000,
+        maximumFileSizeToCacheInBytes: maxCachedBytes,
+        manifestTransforms: [async entries => {
+          for (const file of ambienceFiles) if (!entries.some(entry => entry.url === file)) throw new Error(`预缓存缺少必需环境音：${file}`);
+          return { manifest: entries, warnings: [] };
+        }],
         navigateFallbackDenylist: [/^\/pdf-assets\//, /^\/ambience\//],
       },
     }),

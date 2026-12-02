@@ -7,8 +7,8 @@ from urllib.parse import unquote, urlparse
 from playwright.sync_api import expect, sync_playwright
 from android_bridge import MOCK, HEADERS, back
 from backup_practice import choose, open_backup
-from e2e import upload, close_import
-from reading_tools import open_tools, source
+from e2e import upload, close_import, setting_group, setting_control, save_settings
+from reading_tools import open_tools, source, reading_mode
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = r'''
@@ -51,14 +51,17 @@ def main():
                 page.goto('https://localhost'); page.wait_for_load_state('networkidle')
                 upload(page,'备份桥接.txt','第一句。第二句。第三句。'.encode()); close_import(page)
                 page.get_by_role('button',name='阅读《备份桥接》',exact=True).click()
-                page.get_by_role('button',name='阅读设置',exact=True).click(); page.get_by_label('按句推进，句末暂停').check()
-                page.get_by_role('button',name='完成设置',exact=True).click()
+                page.get_by_role('button',name='阅读设置',exact=True).click()
+                setting_group(page, '节奏'); setting_control(page, '#sentence-mode').check()
+                save_settings(page)
                 page.get_by_role('button',name='前进一句',exact=True).click(); original=source(page)
                 open_tools(page,'书签·摘录');page.get_by_role('button',name='记住当前位置').click()
+                expect(page.locator('.tools-note')).to_have_count(1)
+                page.get_by_role('button',name='编辑',exact=True).click()
                 page.locator('#reading-note').fill('原生备份记录');page.get_by_role('button',name='保存到本书').click();expect(page.locator('.tools-note')).to_have_count(1)
                 back(page);back(page);expect(page.get_by_role('button',name='阅读《备份桥接》',exact=True)).to_be_visible()
                 open_backup(page);page.get_by_role('button',name='导出当前书库').click()
-                expect(page.locator('.tools-notice')).to_contain_text('请确认备份已保存')
+                expect(page.locator('.tools-notice')).to_contain_text('不能据此判断是否保存')
                 backup=page.evaluate('window.__shared');entry=next(x for x in backup['books'] if x['book']['title']=='备份桥接')
                 assert entry['book']['character']==original and entry['notes'][0]['note']=='原生备份记录'
                 choose(page,backup);page.get_by_role('button',name='确认恢复，不覆盖原书').click();expect(page.locator('.tools-notice')).to_contain_text('已新增 0 本')
@@ -67,20 +70,25 @@ def main():
                 page.get_by_role('button',name='确认恢复，不覆盖原书').click();back(page);expect(page.get_by_role('dialog',name='备份与恢复')).to_be_visible()
                 page.wait_for_function('window.__pending.length>0');page.evaluate('()=>{window.__holdWrite=false;window.__pending.splice(0).forEach(f=>f());}')
                 expect(page.locator('.tools-notice')).to_contain_text('已新增 1 本')
-                page.evaluate('window.__cancelShare=true');page.get_by_role('button',name='导出当前书库').click();expect(page.get_by_role('alert')).to_contain_text('分享已取消')
-                assert page.locator('.tools-notice').count()==0
+                page.evaluate('window.__cancelShare=true');page.get_by_role('button',name='导出当前书库').click()
+                expect(page.locator('.tools-notice')).to_contain_text('未确认保存到外部位置')
                 back(page);page.reload();page.wait_for_load_state('networkidle')
-                page.get_by_role('button',name='阅读《恢复副本》',exact=True).click();assert abs(source(page)-5.25)<.001
+                restored_title = page.locator('.book-card').filter(has_text='恢复副本').first.locator('.book-title').inner_text()
+                page.get_by_role('button',name=f'阅读《{restored_title}》',exact=True).click();assert abs(source(page)-5.25)<.001
                 open_tools(page,'书签·摘录');expect(page.locator('.tools-note')).to_contain_text('原生备份记录')
-                page.get_by_role('button',name='从当前位置练习小段背诵').click();page.get_by_role('button',name='全遮',exact=True).click()
+                page.get_by_role('button',name='关闭弹窗',exact=True).click()
+                page.locator('.reader-mode-entry').click()
+                page.get_by_role('dialog',name='阅读方式',exact=True).locator('.reader-mode-options').get_by_role('button',name='背诵',exact=True).click()
+                expect(page.get_by_role('dialog', name='小段背诵', exact=True)).to_be_visible()
+                page.get_by_role('button',name='全遮',exact=True).click()
                 expect(page.locator('.reading-workspace')).not_to_be_visible()
-                expect(page.get_by_role('button',name='结束练习，回到原处')).to_be_enabled();back(page)
+                expect(page.get_by_role('button',name='收起练习，下次继续',exact=True)).to_be_enabled();back(page)
                 assert abs(source(page)-5.25)<.001;expect(page.locator('.reading-workspace')).to_be_visible()
-                open_tools(page);page.get_by_role('button',name='收起操作区').click()
+                open_tools(page);page.get_by_role('button',name='进入专注阅读').click()
                 expect(page.locator('.reader-header')).not_to_be_visible();back(page)
                 expect(page.get_by_role('button',name='返回书架')).to_be_visible()
                 assert abs(source(page)-5.25)<.001
-                open_tools(page);page.get_by_role('button',name='收起操作区').click()
+                open_tools(page);page.get_by_role('button',name='进入专注阅读').click()
                 expect(page.locator('.reader-header')).not_to_be_visible()
                 page.evaluate('''() => {
                   const reader = document.querySelector('.reader');
@@ -90,18 +98,18 @@ def main():
                   });
                   observer.observe(reader, { attributes: true, attributeFilter: ['class'] });
                 }''')
-                back(page);expect(page.get_by_role('button',name='阅读《恢复副本》',exact=True)).to_be_visible()
+                back(page);expect(page.get_by_role('button',name=f'阅读《{restored_title}》',exact=True)).to_be_visible()
                 page.reload();page.wait_for_load_state('networkidle')
-                page.get_by_role('button',name='阅读《恢复副本》',exact=True).click()
+                page.get_by_role('button',name=f'阅读《{restored_title}》',exact=True).click()
                 expect(page.get_by_role('dialog',name='小段背诵')).to_be_visible()
                 expect(page.get_by_role('button',name='全遮',exact=True)).to_have_attribute('aria-pressed','true')
                 assert abs(source(page)-5.25)<.001
-                back(page);open_tools(page);page.get_by_label('本书使用方式').select_option('reciting')
+                back(page);reading_mode(page,'reciting')
                 expect(page.get_by_role('dialog')).to_have_count(0)
                 expect(page.get_by_role('button',name='开始',exact=True)).to_be_visible()
-                back(page);expect(page.get_by_role('button',name='阅读《恢复副本》',exact=True)).to_be_visible()
+                back(page);expect(page.get_by_role('button',name=f'阅读《{restored_title}》',exact=True)).to_be_visible()
                 page.reload();page.wait_for_load_state('networkidle')
-                page.get_by_role('button',name='阅读《恢复副本》',exact=True).click()
+                page.get_by_role('button',name=f'阅读《{restored_title}》',exact=True).click()
                 expect(page.get_by_role('dialog')).to_have_count(0)
                 expect(page.get_by_role('button',name='开始',exact=True)).to_be_visible()
                 assert not errors,errors

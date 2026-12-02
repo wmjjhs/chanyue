@@ -4,18 +4,22 @@ import json
 import sys
 from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
-from e2e import upload, close_import, assert_reader_layout
-from reading_tools import open_tools, source
+from e2e import upload, close_import, assert_reader_layout, setting_control, save_settings
+from reading_tools import open_tools, source, reading_mode
 from backup_practice import open_backup, export, choose
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def mode(page, value):
-    open_tools(page)
-    page.get_by_label('本书使用方式').select_option(value)
-    if value == 'practice': expect(page.get_by_role('dialog', name='小段背诵')).to_be_visible()
-    else: expect(page.get_by_role('dialog')).to_have_count(0)
+    reading_mode(page, value)
+
+
+def practice_range(page):
+    details = page.locator('.practice-range-settings')
+    if details.get_attribute('open') is None:
+        details.locator('summary').click()
+    expect(page.get_by_label('练习分段', exact=True)).to_be_visible()
 
 
 def saved_state(page, title):
@@ -25,7 +29,7 @@ def saved_state(page, title):
 def assert_practice_footer(page):
     panel = page.get_by_role('dialog', name='小段背诵')
     expect(panel.locator('.modal-heading')).to_be_in_viewport(ratio=1)
-    for label in ['前一段', '下一段', '结束练习，回到原处']:
+    for label in ['前一段', '下一段', '收起练习，下次继续', '结束并返回阅读']:
         expect(panel.get_by_role('button', name=label, exact=True)).to_be_in_viewport(ratio=1)
     expect(panel.locator('.practice-reveal')).to_be_in_viewport(ratio=1)
     assert panel.locator('.practice-body').evaluate('(e)=>e.clientHeight>0')
@@ -36,7 +40,7 @@ def assert_practice_footer(page):
 def assert_partial_mask(page, engine, original):
     panel = page.get_by_role('dialog', name='小段背诵')
     text = page.locator('.practice-text')
-    finish = page.get_by_role('button', name='结束练习，回到原处', exact=True)
+    finish = page.get_by_role('button', name='收起练习，下次继续', exact=True)
     toggle = page.locator('.practice-mask-toggle')
     page.get_by_role('button', name='遮一部分', exact=True).click()
     expect(text).to_have_text('甲＿文＿。还＿一＿。')
@@ -94,6 +98,7 @@ def assert_partial_mask(page, engine, original):
         page.locator('.practice-body').evaluate('(e)=>{e.scrollTop=0}')
         page.screenshot(path=str(ROOT / 'artifacts' / f'partial-mask-{engine}-{width}x{height}.png'))
     page.set_viewport_size({'width': 390, 'height': 844})
+    practice_range(page)
     page.get_by_label('练习分段').select_option('sentence')
     expect(finish).to_be_enabled()
     page.get_by_label('练习分段').select_option('paragraph')
@@ -124,6 +129,21 @@ def assert_partial_mask(page, engine, original):
     page.get_by_role('button', name='看全文', exact=True).click()
     expect(finish).to_be_enabled()
     expect(page.get_by_role('button', name='提示本段', exact=True)).to_be_disabled()
+    page.get_by_role('button', name='全遮', exact=True).click(); expect(finish).to_be_enabled()
+    page.locator('.practice-hint-options summary').click()
+    expect(page.get_by_role('button', name='提示一个字', exact=True)).to_be_visible()
+    masked = text.inner_text()
+    page.get_by_role('button', name='提示一个字', exact=True).click()
+    assert text.inner_text().startswith('甲') and text.inner_text() != masked
+    page.get_by_role('button', name='提示一句', exact=True).click()
+    expect(text).to_contain_text('甲段文字。')
+    page.get_by_role('button', name='清除临时提示', exact=True).click(); expect(text).to_have_text(masked)
+    page.get_by_role('button', name='再练一次', exact=True).click(); expect(finish).to_be_enabled()
+    assert saved_state(page, '固定段落')['practice']['reviews'][0]['rating'] == 'again'
+    page.get_by_role('button', name='已掌握', exact=True).click(); expect(finish).to_be_enabled()
+    assert saved_state(page, '固定段落')['practice']['reviews'][0]['rating'] == 'known'
+    page.locator('.practice-hint-options summary').click()
+    page.get_by_role('button', name='看全文', exact=True).click(); expect(finish).to_be_enabled()
     print('PASS', engine, 'collapsed mask settings, presets, custom intervals, footer reveal, per-sentence cues, reachable small-screen actions and restored preferences', flush=True)
 
 
@@ -139,13 +159,15 @@ def run(context, engine, url):
     expect(page.locator('.practice-text')).to_have_text(paragraphs[0])
     page.get_by_role('button',name='下一段',exact=True).click();expect(page.locator('.practice-text')).to_have_text(paragraphs[1])
     page.get_by_role('button',name='连同前段练',exact=True).click()
+    practice_range(page)
     expect(page.get_by_label('练习段数')).to_have_value('2')
+    page.locator('.practice-range-settings summary').click()
     expect(page.locator('.practice-sentence')).to_have_count(2)
     expect(page.locator('.practice-text')).to_contain_text(paragraphs[0])
     page.get_by_role('button',name='下一段',exact=True).click()
     expect(page.locator('.practice-text')).to_contain_text(paragraphs[2])
     page.get_by_role('button',name='全遮',exact=True).click()
-    expect(page.get_by_role('button',name='结束练习，回到原处')).to_be_enabled()
+    expect(page.get_by_role('button',name='收起练习，下次继续')).to_be_enabled()
     assert paragraphs[2] not in page.locator('.practice-text').inner_text()
     state=saved_state(page,'固定段落');assert state['practice']['span']==2 and state['practice']['mask']=='hidden'
     assert source(page)==original
@@ -157,7 +179,7 @@ def run(context, engine, url):
     page.set_viewport_size({'width':390,'height':844})
     page.get_by_role('button',name='第1段，点击揭示',exact=True).click()
     expect(page.locator('.practice-text')).to_contain_text(paragraphs[2])
-    page.get_by_role('button',name='结束练习，回到原处').click()
+    page.get_by_role('button',name='收起练习，下次继续').click()
     page.get_by_role('button',name='返回书架').click();page.reload();page.wait_for_load_state('networkidle')
     page.get_by_role('button',name='阅读《固定段落》',exact=True).click()
     expect(page.get_by_role('dialog',name='小段背诵')).to_be_visible()
@@ -167,7 +189,7 @@ def run(context, engine, url):
     page.screenshot(path=str(ROOT/'artifacts'/f'fixed-practice-{engine}.png'))
     page.evaluate('''()=>{window.__statePut=IDBObjectStore.prototype.put;IDBObjectStore.prototype.put=function(...a){if(this.name==='positions')throw new DOMException('full','QuotaExceededError');return window.__statePut.apply(this,a);};}''')
     page.get_by_role('button',name='看全文',exact=True).click();expect(page.get_by_role('alert')).to_contain_text('尚未保存')
-    expect(page.get_by_role('button', name='结束练习，回到原处', exact=True)).to_be_disabled()
+    expect(page.get_by_role('button', name='收起练习，下次继续', exact=True)).to_be_disabled()
     for width, height in [(320, 568), (844, 390)]:
         page.set_viewport_size({'width': width, 'height': height})
         assert_practice_footer(page)
@@ -180,15 +202,15 @@ def run(context, engine, url):
     assert saved_state(page,'固定段落')['practice']['mask']=='hidden'
     page.evaluate('()=>{IDBObjectStore.prototype.put=window.__statePut;}')
     page.get_by_role('button',name='重试保存练习').click();expect(page.get_by_role('alert')).to_have_count(0)
-    expect(page.get_by_role('button',name='结束练习，回到原处')).to_be_enabled()
-    page.get_by_role('button',name='结束练习，回到原处').click()
+    expect(page.get_by_role('button',name='收起练习，下次继续')).to_be_enabled()
+    page.get_by_role('button',name='收起练习，下次继续').click()
     mode(page,'reciting')
     expect(page.get_by_role('button',name='开始',exact=True)).to_be_visible()
     page.get_by_role('button',name='阅读设置',exact=True).click()
-    page.locator('#font-size').fill('38')
-    page.get_by_role('button',name='保存设置',exact=True).click()
+    setting_control(page, '#font-size').fill('38')
+    save_settings(page)
     expect(page.locator('.reading-band')).to_have_css('font-size','38px')
-    before=source(page);open_tools(page);page.get_by_role('button',name='收起操作区').click()
+    before=source(page);open_tools(page);page.get_by_role('button',name='进入专注阅读').click()
     expect(page.locator('.reader-header')).not_to_be_visible();expect(page.locator('.v2-controls')).not_to_be_visible()
     expect(page.get_by_role('button',name='显示操作区',exact=True)).to_be_in_viewport()
     assert source(page)==before
@@ -196,13 +218,13 @@ def run(context, engine, url):
     for w,h in [(844,390),(320,568)]:
         page.set_viewport_size({'width':w,'height':h});expect(page.get_by_role('button',name='显示操作区',exact=True)).to_be_in_viewport()
         assert source(page)==before
-    page.keyboard.press('Escape');expect(page.get_by_role('button',name='目录、搜索与书签')).to_be_focused()
+    page.keyboard.press('Escape');expect(page.locator('.reader-title-button')).to_be_focused()
     page.set_viewport_size({'width':390,'height':844});assert_reader_layout(page)
     page.get_by_role('button',name='开始',exact=True).click();page.wait_for_timeout(100)
-    open_tools(page);page.get_by_role('button',name='收起操作区').click()
-    starting=source(page);page.wait_for_timeout(450);assert source(page)>starting
+    open_tools(page);page.get_by_role('button',name='进入专注阅读').click()
+    starting=source(page);page.wait_for_timeout(450);assert source(page)==starting
     page.get_by_role('button',name='显示操作区',exact=True).click()
-    page.get_by_role('button',name='停止',exact=True).click()
+    expect(page.get_by_role('button',name='开始',exact=True)).to_be_visible()
     page.get_by_role('button',name='返回书架').click()
     upload(page,'另一书.txt','其他正文不应继承本书偏好。'.encode());close_import(page)
     page.get_by_role('button',name='阅读《另一书》',exact=True).click()
@@ -214,10 +236,11 @@ def run(context, engine, url):
     page.get_by_role('button',name='保存书名',exact=True).click()
     page.get_by_role('button',name='阅读《记住的书》',exact=True).click()
     expect(page.locator('.reading-band')).to_have_css('font-size','38px')
-    open_tools(page);expect(page.get_by_label('本书使用方式')).to_have_value('reciting')
-    page.get_by_role('button',name='继续上次背诵',exact=True).click()
+    assert saved_state(page,'记住的书')['readingPreference']['mode']=='reciting'
+    expect(page.locator('.reader-mode-entry')).to_contain_text('阅读')
+    mode(page,'practice')
     assert saved_state(page,'记住的书')['practice']['source']==saved_source
-    page.get_by_role('button',name='结束练习，回到原处').click();page.get_by_role('button',name='返回书架').click()
+    page.get_by_role('button',name='收起练习，下次继续').click();page.get_by_role('button',name='返回书架').click()
     open_backup(page);backup=export(page)
     entry=next(e for e in backup['books'] if e['book']['title']=='记住的书')
     assert entry['book']['practice']['source']==saved_source and entry['book']['readingPreference']['mode']=='practice'
@@ -225,9 +248,10 @@ def run(context, engine, url):
     incoming=copy.deepcopy(backup);incoming['books']=[entry];entry['book']['title']='备份恢复练习'
     choose(page,incoming);page.get_by_role('button',name='确认恢复，不覆盖原书').click();expect(page.locator('.tools-notice')).to_contain_text('已新增 1 本')
     page.get_by_role('button',name='关闭弹窗').click()
-    page.get_by_role('button',name='阅读《备份恢复练习》',exact=True).click()
+    restored = page.locator('.book-card').filter(has_text='备份恢复练习').first.locator('.book-title').inner_text()
+    page.get_by_role('button',name=f'阅读《{restored}》',exact=True).click()
     expect(page.get_by_role('dialog',name='小段背诵')).to_be_visible()
-    assert saved_state(page,'备份恢复练习')['practice']['source']==saved_source
+    assert saved_state(page,restored)['practice']['source']==saved_source
     page.get_by_role('button', name='遮一部分', exact=True).click()
     expect(page.locator('.practice-mask-options')).to_have_count(0)
     expect(page.locator('.practice-mask-summary')).to_contain_text('留2字 · 遮2字')
@@ -235,8 +259,17 @@ def run(context, engine, url):
     expect(page.get_by_label('每次保留字数')).to_have_value('2')
     expect(page.get_by_label('每次遮住字数')).to_have_value('2')
     page.get_by_role('button', name='完成调整', exact=True).click()
-    assert saved_state(page, '备份恢复练习')['practice']['partialMask'] == {'visible': 2, 'hidden': 2}
-    page.get_by_role('button',name='结束练习，回到原处').click();page.get_by_role('button',name='返回书架').click()
+    assert saved_state(page, restored)['practice']['partialMask'] == {'visible': 2, 'hidden': 2}
+    retained = saved_state(page, restored)['practice']
+    page.get_by_role('button',name='结束并返回阅读',exact=True).click()
+    expect(page.get_by_role('dialog',name='小段背诵')).to_have_count(0)
+    assert saved_state(page,restored)['readingPreference']['mode']=='reading'
+    assert saved_state(page,restored)['practice']==retained
+    page.get_by_role('button',name='返回书架').click();page.reload();page.wait_for_load_state('networkidle')
+    page.get_by_role('button',name=f'阅读《{restored}》',exact=True).click()
+    expect(page.get_by_role('dialog',name='小段背诵')).to_have_count(0)
+    mode(page,'practice');assert saved_state(page,restored)['practice']==retained
+    page.get_by_role('button',name='收起练习，下次继续').click();page.get_by_role('button',name='返回书架').click()
     long='字'*4100+'终于结尾。'
     upload(page,'完整长段.txt',long.encode());close_import(page)
     page.get_by_role('button',name='阅读《完整长段》',exact=True).click();mode(page,'practice')
@@ -250,18 +283,18 @@ def run(context, engine, url):
             assert page.locator('.practice-text').evaluate('(e)=>e.scrollHeight<=e.clientHeight+1')
             assert_practice_footer(page)
             page.get_by_role('button', name='下一段', exact=True).click()
-            expect(page.get_by_role('button', name='结束练习，回到原处')).to_be_enabled()
+            expect(page.get_by_role('button', name='收起练习，下次继续')).to_be_enabled()
             assert body.evaluate('(e)=>e.scrollTop===0')
     assert ''.join(parts)==long
     expect(page.get_by_role('button',name='下一段',exact=True)).to_be_disabled()
-    page.get_by_role('button',name='结束练习，回到原处').click();page.get_by_role('button',name='返回书架').click()
+    page.get_by_role('button',name='收起练习，下次继续').click();page.get_by_role('button',name='返回书架').click()
     upload(page,'重试版本.txt','保存失败恢复后不应回滚方式。'.encode());close_import(page)
     page.evaluate('''()=>{window.__prefPut=IDBObjectStore.prototype.put;window.__failedPreference=false;IDBObjectStore.prototype.put=function(...a){if(this.name==='positions' && a[0].readingPreference && !window.__failedPreference){window.__failedPreference=true;throw new DOMException('full','QuotaExceededError');}return window.__prefPut.apply(this,a);};}''')
     page.get_by_role('button',name='阅读《重试版本》',exact=True).click()
     page.wait_for_function('window.__failedPreference')
     page.evaluate('()=>{IDBObjectStore.prototype.put=window.__prefPut;}')
-    mode(page,'practice');expect(page.get_by_role('button',name='结束练习，回到原处')).to_be_enabled()
-    page.get_by_role('button',name='结束练习，回到原处').click();page.get_by_role('button',name='返回书架').click()
+    mode(page,'practice');expect(page.get_by_role('button',name='收起练习，下次继续')).to_be_enabled()
+    page.get_by_role('button',name='收起练习，下次继续').click();page.get_by_role('button',name='返回书架').click()
     open_backup(page);snapshot=export(page)
     state=next(e['book'] for e in snapshot['books'] if e['book']['title']=='重试版本')
     assert state['readingPreference']['mode']=='practice' and state['practice']['source']==0

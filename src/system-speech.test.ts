@@ -2,7 +2,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mock = vi.hoisted(() => ({ native: true, prepare: vi.fn(), speak: vi.fn(), stop: vi.fn(), addListener: vi.fn(), remove: vi.fn() }));
 vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => mock.native }, registerPlugin: () => mock }));
-import { createSystemSpeech, speechVoices } from './system-speech';
+import { createSystemSpeech, speechVoices, preflightSpeech, SPEECH_START_TIMEOUT } from './system-speech';
+const flush = async () => { for (let i = 0; i < 16; i++) await Promise.resolve(); };
 const deferred = () => { let resolve!: (value: { remove: typeof mock.remove }) => void; const promise = new Promise<{ remove: typeof mock.remove }>(yes => { resolve = yes; }); return { promise, resolve }; };
 const ready = (extra: Record<string, unknown> = {}) => ({ available: true, neural: false, voices: [], ...extra });
 beforeEach(() => { vi.resetAllMocks(); mock.native = true; mock.prepare.mockResolvedValue(ready()); mock.stop.mockResolvedValue(undefined); mock.speak.mockResolvedValue(undefined); mock.remove.mockResolvedValue(undefined); mock.addListener.mockResolvedValue({ remove: mock.remove }); });
@@ -25,9 +26,9 @@ describe('原生系统语音适配', () => {
   it('只接受当前ID的开始事件，停止后事件无效', async () => {
     const driver = createSystemSpeech(), started = vi.fn(); let finish!: () => void;
     mock.speak.mockImplementation(({ id }) => { const callback = mock.addListener.mock.calls[0][1]; callback({ id: 'old' }); callback({ id }); return new Promise<void>(yes => { finish = yes; }); });
-    const run = driver.speak('测试。', 1.5, started); await Promise.resolve(); await Promise.resolve();
+    const run = driver.speak('测试。', 1.5, started); const stopped = expect(run).rejects.toThrow('暂停'); await flush();
     expect(started).toHaveBeenCalledOnce(); await driver.stop(); mock.addListener.mock.calls[0][1]({ id: mock.speak.mock.calls[0][0].id });
-    expect(started).toHaveBeenCalledOnce(); finish(); await run; expect(mock.remove).toHaveBeenCalledOnce();
+    expect(started).toHaveBeenCalledOnce(); finish(); await stopped; expect(mock.remove).toHaveBeenCalledOnce();
   });
   it('神经语音开始事件带回实际音频秒数，非法时长不传给滚动控制', async () => {
     const driver = createSystemSpeech(), started = vi.fn();
@@ -112,6 +113,55 @@ describe('原生系统语音适配', () => {
     mock.native = false;
     await createSystemSpeech().stop();
     expect(mock.stop).not.toHaveBeenCalled();
+  });
+  it('12秒未发声停止插件并分类报错，迟到事件无效且可重新尝试', async () => {
+    vi.useFakeTimers();
+    try {
+      mock.speak.mockImplementationOnce(() => new Promise(() => {}));
+      const driver = createSystemSpeech(), started = vi.fn();
+      const run = driver.speak('测试。', 1, started), assertion = expect(run).rejects.toMatchObject({ code: 'start-timeout' });
+      await flush();
+      const id = mock.speak.mock.calls[0][0].id, event = mock.addListener.mock.calls[0][1];
+      await vi.advanceTimersByTimeAsync(SPEECH_START_TIMEOUT - 1); expect(mock.stop).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1); await assertion;
+      expect(mock.stop).toHaveBeenCalledOnce(); expect(mock.remove).toHaveBeenCalledOnce();
+      event({ id }); expect(started).not.toHaveBeenCalled();
+      await expect(driver.speak('重试。', 1, started)).resolves.toBeUndefined();
+    } finally { vi.useRealTimers(); }
+  });
+  it('真实开始后清除短看门狗，停止旧会话不会误停新会话', async () => {
+    vi.useFakeTimers();
+    try {
+      mock.speak.mockImplementation(({ id }) => { mock.addListener.mock.calls.at(-1)?.[1]({ id }); return new Promise(() => {}); });
+      const driver = createSystemSpeech();
+      const first = driver.speak('第一句。', 1, vi.fn()), stopped = expect(first).rejects.toThrow('暂停'); await flush();
+      await driver.stop(); await stopped;
+      const second = driver.speak('第二句。', 1, vi.fn()), secondStopped = expect(second).rejects.toThrow('暂停'); await flush();
+      await vi.advanceTimersByTimeAsync(SPEECH_START_TIMEOUT + 1);
+      expect(mock.stop).toHaveBeenCalledOnce();
+      await driver.stop(); await secondStopped;
+    } finally { vi.useRealTimers(); }
+  });
+  it('预检区分网页、无语音、插件缺失且不发声', async () => {
+    mock.native = false; await expect(preflightSpeech()).rejects.toMatchObject({ code: 'web-unavailable' });
+    mock.native = true; mock.prepare.mockResolvedValue({ available: false, neural: false });
+    await expect(preflightSpeech()).rejects.toMatchObject({ code: 'missing-voice' });
+    mock.prepare.mockRejectedValue(new Error('not implemented'));
+    await expect(preflightSpeech()).rejects.toMatchObject({ code: 'plugin-unavailable' });
+    expect(mock.speak).not.toHaveBeenCalled();
+  });
+  it('准备或监听注册无响应也会在12秒停止', async () => {
+    vi.useFakeTimers();
+    try {
+      mock.prepare.mockReturnValue(new Promise(() => {}));
+      const prepare = preflightSpeech(), assertion = expect(prepare).rejects.toMatchObject({ code: 'start-timeout' });
+      await vi.advanceTimersByTimeAsync(SPEECH_START_TIMEOUT); await assertion;
+      const pending = deferred(); mock.addListener.mockReturnValue(pending.promise);
+      const speak = createSystemSpeech().speak('测试。', 1, vi.fn()), timeout = expect(speak).rejects.toMatchObject({ code: 'start-timeout' });
+      await vi.advanceTimersByTimeAsync(SPEECH_START_TIMEOUT); await timeout;
+      pending.resolve({ remove: mock.remove }); await flush();
+      expect(mock.speak).not.toHaveBeenCalled(); expect(mock.remove).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
   });
   it('系统语音不做预合成，避免无谓开销', async () => {
     await createSystemSpeech().speak('测试。', 1, vi.fn(), '下一句。');

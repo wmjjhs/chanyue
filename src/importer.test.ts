@@ -103,6 +103,19 @@ describe('文本解码与文档导入', () => {
     expect(decodeText(utf16(false))).toBe('中文阅读');
   });
 
+  it('显式取消在读取前后和PDF页边界停止，释放PDF任务', async () => {
+    const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const cancelled = new AbortController(); cancelled.abort();
+    await expect(importBook(makeFile('取消.txt', bytes('文字')), status, cancelled.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    const duringRead = new AbortController();
+    const file = makeFile('读取.txt', bytes('文字'));
+    file.arrayBuffer = async () => { duringRead.abort(); return bytes('文字').buffer; };
+    await expect(importBook(file, status, duringRead.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    const controller = new AbortController(); pdf.numPages = 3;
+    await expect(importBook(makeFile('取消.pdf', bytes('%PDF-1.7')), value => { if (value.includes('1 / 3')) controller.abort(); }, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(getDocument.mock.results.at(-1).value.destroy).toHaveBeenCalled();
+  });
+
   it('校验文件大小、扩展名与空文件', async () => {
     await expect(importBook(makeFile('空.txt', new Uint8Array()), status)).rejects.toThrow('文件是空的');
     await expect(importBook(makeFile('大.txt', bytes('a'), 21 * 1024 * 1024), status)).rejects.toThrow('20 MB');

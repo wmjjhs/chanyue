@@ -8,7 +8,7 @@ import zipfile
 from pathlib import Path
 from xml.sax.saxutils import escape
 from playwright.sync_api import sync_playwright, expect
-from e2e import upload, close_import, assert_reader_layout
+from e2e import upload, close_import, assert_reader_layout, setting_control, save_settings, reset_settings
 
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ROOT / 'artifacts'
@@ -84,20 +84,20 @@ def assert_import_typography(page, label):
     assert bold.evaluate('(e)=>getComputedStyle(e).fontWeight') == '700'
     assert 'weight' in bold.locator('span').evaluate('(e)=>getComputedStyle(e).fontSynthesis')
     page.get_by_role('button', name='阅读设置', exact=True).click()
-    page.locator('#font-size').fill('24')
-    page.get_by_role('button', name='完成设置').click()
+    setting_control(page, '#font-size').fill('24')
+    save_settings(page)
     geometry(page)
     page.screenshot(path=str(ARTIFACTS / f'typography-{label}.png'))
     assert page.locator('.flowing-text img,.flowing-text script').count() == 0
     page.get_by_role('button', name='开始', exact=True).click(); page.wait_for_timeout(450)
     page.get_by_role('button', name='停止', exact=True).click()
     source = float(page.locator('.reading-band').get_attribute('data-source'))
-    for mode in ['紧凑排列', '无标点密排', '语义段落']:
+    for mode in ['紧凑排列', '隐藏标点', '保留段落']:
         page.get_by_role('button', name='阅读设置', exact=True).click()
-        page.get_by_role('button', name=mode, exact=True).click()
-        page.locator('#font-size').fill('24')
-        page.get_by_role('button', name='留痕', exact=True).click()
-        page.get_by_role('button', name='完成设置').click()
+        setting_control(page, name=mode).click()
+        setting_control(page, '#font-size').fill('24')
+        setting_control(page, name='留痕').click()
+        save_settings(page)
         geometry(page)
         assert abs(float(page.locator('.reading-band').get_attribute('data-source')) - source) < .01
     page.set_viewport_size({'width':844,'height':390}); page.wait_for_timeout(250); geometry(page)
@@ -119,8 +119,8 @@ def assert_import_typography(page, label):
     page.get_by_role('button', name='阅读《重点文档》', exact=True).click()
     assert abs(float(page.locator('.reading-band').get_attribute('data-source')) - source) < .01
     page.get_by_role('button', name='返回书架').click()
-    upload(page, '纯文本.txt', '\n'.join(book['lines']).encode(), success=False); close_import(page)
-    upload(page, '重复重点.docx', styled_docx(), success=False); close_import(page)
+    upload(page, '纯文本.txt', '\n'.join(book['lines']).encode()); close_import(page)
+    upload(page, '重复重点.docx', styled_docx()); close_import(page)
     upload(page, '异常样式.docx', styled_docx(malicious=True), success=False); close_import(page)
     upload(page, 'PDF重点.pdf', styled_pdf()); close_import(page)
     pdf = next(value for value in library(page) if value['title'] == 'PDF重点')
@@ -129,8 +129,8 @@ def assert_import_typography(page, label):
         assert actual['scale'] == scale and actual['bold'] == bold, (label, text, actual, pdf['typography'])
     page.get_by_role('button', name='阅读《PDF重点》', exact=True).click(); geometry(page)
     page.get_by_role('button', name='阅读设置', exact=True).click()
-    page.get_by_role('button', name='恢复默认', exact=True).click()
-    page.get_by_role('button', name='完成设置').click()
+    reset_settings(page)
+    save_settings(page)
     page.get_by_role('button', name='返回书架').click()
     print('PASS', label, 'DOCX inherited/direct size and weight, normalization, safe text, PDF fonts, layout, reload, old-book formatting update and progress', flush=True)
 

@@ -7,6 +7,8 @@ from urllib.parse import unquote, urlparse
 
 from playwright.sync_api import expect, sync_playwright
 from android_bridge import MOCK, HEADERS
+from e2e import setting_group, setting_control, save_settings, reset_settings
+from reading_tools import reading_mode
 
 ROOT = Path(__file__).resolve().parents[1]
 def open_settings(page):
@@ -44,7 +46,7 @@ def metrics(page, dialog):
         return {themeGap:r[1].left-r[0].right,colorWidths:[...d.querySelectorAll('.color-options > label')].map(e=>e.getBoundingClientRect().width)};
     }'''))
     group(page, '指引线')
-    result.update(page.locator('.guide-appearance .transparent-setting').evaluate('''label=>{
+    result.update(page.locator('label:has(#guide-visible)').evaluate('''label=>{
         const input=label.querySelector('input'),range=document.createRange();range.selectNodeContents(label);range.setStartAfter(input);
         return {checkboxGap:range.getBoundingClientRect().left-input.getBoundingClientRect().right,checkboxAppearance:getComputedStyle(input).getPropertyValue('-webkit-appearance')};
     }'''))
@@ -58,7 +60,7 @@ def assert_quick_reading(page, name, output, web):
     expect(band).to_be_visible()
     original_height = band.bounding_box()['height']
     page.get_by_role('button', name='开始', exact=True).click()
-    page.wait_for_function("Number(document.querySelector('.reading-band').dataset.source)>2")
+    page.wait_for_function("() => Number(document.querySelector('.reading-band').dataset.source)>2")
     page.get_by_role('button', name='快捷调整', exact=True).click()
     quick = page.get_by_role('region', name='快捷调整', exact=True)
     expect(quick).to_be_visible()
@@ -88,7 +90,7 @@ def assert_quick_reading(page, name, output, web):
         page.get_by_role('button', name='提高阅读速度', exact=True).click()
         expect(page.locator('.save-status-global')).to_contain_text('尚未保存')
         expect(page.get_by_label('当前阅读速度', exact=True)).to_have_text('300 字/分')
-        page.get_by_role('button', name='目录、搜索与书签', exact=True).click()
+        page.locator('.reader-title-button').click()
         expect(page.locator('.reading-tools-modal .save-status')).to_be_visible()
         page.evaluate('()=>{IDBObjectStore.prototype.put=window.originalPut;}')
         page.locator('.reading-tools-modal .save-status').get_by_role('button', name='重试保存', exact=True).click()
@@ -102,16 +104,19 @@ def assert_quick_reading(page, name, output, web):
     expect(page.get_by_label('当前阅读速度', exact=True)).to_have_text('300 字/分' if web else '260 字/分')
     expect(quick).to_have_css('background-color', 'rgb(37, 46, 40)')
     page.screenshot(path=str(output / f'{name}-quick-night.png'))
-    page.get_by_role('button', name='目录、搜索与书签', exact=True).click()
+    page.locator('.reader-title-button').click()
     expect(page.locator('.reading-tools-modal')).to_have_css('background-color', 'rgb(37, 46, 40)')
-    page.get_by_label('本书使用方式', exact=True).select_option('practice')
+    page.get_by_role('button', name='关闭弹窗', exact=True).click()
+    page.locator('.reader-mode-entry').click()
+    mode = page.get_by_role('dialog', name='阅读方式', exact=True)
+    mode.locator('.reader-mode-options').get_by_role('button', name='背诵', exact=True).click()
     expect(page.locator('.recitation-modal')).to_have_css('background-color', 'rgb(37, 46, 40)')
     expect(page.locator('.practice-footer')).to_have_css('background-color', 'rgb(37, 46, 40)')
     page.get_by_role('button', name='遮一部分', exact=True).click()
     expect(page.get_by_role('button', name='调整遮字', exact=True)).to_be_visible()
     expect(page.get_by_role('button', name='下一段', exact=True)).to_be_in_viewport()
     page.screenshot(path=str(output / f'{name}-practice-night.png'))
-    page.get_by_role('button', name='结束练习，回到原处', exact=True).click()
+    page.get_by_role('button', name='收起练习，下次继续', exact=True).click()
     page.get_by_role('button', name='返回书架', exact=True).click()
     expect(page.locator('.continue-button')).to_contain_text('继续背诵')
     expect(page.locator('.continue-activity .progress-track')).to_have_count(0)
@@ -170,9 +175,9 @@ def main():
                     assert slider.evaluate("e=>parseFloat(e.style.getPropertyValue('--range-fill'))") > 0
                     slider.focus(); page.keyboard.press('ArrowRight'); expect(slider).to_have_value('35')
                     group(page, '指引线')
-                    checkbox = page.get_by_label('隐藏指引线', exact=True)
-                    checkbox.check(); expect(checkbox).to_be_checked()
+                    checkbox = setting_control(page, '#guide-visible')
                     checkbox.uncheck(); expect(checkbox).not_to_be_checked()
+                    checkbox.check(); expect(checkbox).to_be_checked()
                     group(page, '配色')
                     page.get_by_role('button', name='夜读', exact=True).click()
                     finish = page.get_by_role('button', name='保存设置', exact=True)

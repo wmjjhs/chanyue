@@ -1,6 +1,29 @@
 // 版权所有：波哥
 import { describe, expect, it } from 'vitest';
-import { applyPronunciation, builtInPronunciationRules, parsePronunciationRules, validatePronunciationRules } from './speech-text';
+import { applyPronunciation, builtInPronunciationRules, diagnosePronunciationRules, parsePronunciationRules, validatePronunciationRules } from './speech-text';
+
+describe('读音规则逐行诊断', () => {
+  it('空行保留行号，格式、等长和重复错误不会被当成启用成功', () => {
+    const text = '\n甲=乙\n甲=丙\n不等长=长\n无等号\n甲乙=甲乙\n丙=丁=戊\n 戊己 = 庚辛 ';
+    const result = diagnosePronunciationRules(text);
+    expect(result.validCount).toBe(2);
+    expect(result.validCount).toBe(parsePronunciationRules(text).length);
+    expect(result.errors.map(({ line, code }) => [line, code])).toEqual([
+      [3, 'duplicate'], [4, 'length'], [5, 'format'], [6, 'format'], [7, 'format'],
+    ]);
+    expect(result.errors.every(error => error.reason.length > 0)).toBe(true);
+  });
+  it('超过数量和长度上限给出原因，有效条数与原解析器完全一致', () => {
+    const text = Array.from({ length: 202 }, (_, i) => `词${i}=字${i}`).join('\n');
+    expect(diagnosePronunciationRules(text).validCount).toBe(200);
+    expect(diagnosePronunciationRules(text).errors.map(error => error.line)).toEqual([201, 202]);
+    expect(diagnosePronunciationRules(text).errors.every(error => error.code === 'limit')).toBe(true);
+    expect(diagnosePronunciationRules(`${'甲'.repeat(25)}=${'乙'.repeat(25)}`).errors[0].code).toBe('length');
+    for (const sample of ['', '\r\n', '甲=乙\r\n甲=丙\r\n𠮷=甲', '甲=\n=乙\nA=B', text]) {
+      expect(diagnosePronunciationRules(sample).validCount).toBe(parsePronunciationRules(sample).length);
+    }
+  });
+});
 
 describe('离线发音词典', () => {
   it('内置规则修正禅宗与多音字词，且不改原文长度', () => {

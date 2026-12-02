@@ -18,7 +18,9 @@ export function extractDocx(bytes: Uint8Array): string {
   return extractFormattedDocx(bytes).lines.join('\n');
 }
 
-async function extractPdf(bytes: Uint8Array, onStatus: (status: string) => void): Promise<FormattedText> {
+function checkCancelled(signal?: AbortSignal) { if (signal?.aborted) throw new DOMException('已取消导入，已完成的书籍仍保留。', 'AbortError'); }
+
+async function extractPdf(bytes: Uint8Array, onStatus: (status: string) => void, signal?: AbortSignal): Promise<FormattedText> {
   if (new TextDecoder().decode(bytes.subarray(0, 1024)).indexOf('%PDF-') < 0) throw new Error('这不是有效的 PDF 文件。');
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const { default: workerUrl } = await import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url');
@@ -30,13 +32,17 @@ async function extractPdf(bytes: Uint8Array, onStatus: (status: string) => void)
     standardFontDataUrl: `${base}standard_fonts/`, wasmUrl: `${base}wasm/`,
   });
   let timedOut = false;
+  const abort = () => { void task.destroy().catch(() => {}); };
+  signal?.addEventListener('abort', abort, { once: true });
   const timer = window.setTimeout(() => { timedOut = true; void task.destroy(); }, 90000);
   try {
+    checkCancelled(signal);
     const pdf = await task.promise;
     if (pdf.numPages > 2000) throw new Error('PDF 超过 2000 页，请拆分后导入。');
     const pieces: TextPiece[] = [];
     let length = 0;
     for (let n = 1; n <= pdf.numPages; n++) {
+      checkCancelled(signal);
       onStatus(`正在读取 PDF · ${n} / ${pdf.numPages} 页`);
       const page = await pdf.getPage(n);
       const content = await page.getTextContent();
@@ -82,16 +88,19 @@ async function extractPdf(bytes: Uint8Array, onStatus: (status: string) => void)
     result.contents = validateContents(contents, result.lines.join('\n').length);
     return result;
   } catch (error) {
+    checkCancelled(signal);
     if (timedOut) throw new Error('PDF 解析超时，请尝试较小的文件。');
     if (error instanceof Error && error.name === 'PasswordException') throw new Error('PDF 已加密，请先解除密码保护后导入。');
     throw error;
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
     await task.destroy();
   }
 }
 
-export async function importBook(file: File, onStatus: (status: string) => void): Promise<Book> {
+export async function importBook(file: File, onStatus: (status: string) => void, signal?: AbortSignal): Promise<Book> {
+  checkCancelled(signal);
   if (!file.size) throw new Error('文件是空的，请选择有内容的书籍。');
   if (file.size > MAX_FILE_SIZE) throw new Error('单个文件不能超过 20 MB，请拆分后导入。');
   const extension = file.name.split('.').pop()?.toLowerCase();
@@ -99,17 +108,19 @@ export async function importBook(file: File, onStatus: (status: string) => void)
   if (!['txt', 'docx', 'pdf'].includes(extension ?? '')) throw new Error('请选择 TXT、Word（.docx）或 PDF 文件。');
   onStatus(`正在读取 ${file.name}`);
   const bytes = new Uint8Array(await file.arrayBuffer());
+  checkCancelled(signal);
   let formatted: FormattedText;
   try {
     if (extension === 'txt') {
       const text = decodeText(bytes);
       if (text.length > MAX_TEXT) throw new Error('正文超过 200 万字，请拆分书籍后导入。');
       formatted = { lines: splitLines(text), typography: [] };
-    } else formatted = extension === 'docx' ? extractFormattedDocx(bytes) : await extractPdf(bytes, onStatus);
+    } else formatted = extension === 'docx' ? extractFormattedDocx(bytes) : await extractPdf(bytes, onStatus, signal);
   } catch (error) {
     if (error instanceof Error && /zip|UTF|encoding|invalid pdf/i.test(error.message)) throw new Error('文件格式不正确或内容已损坏，请重新导出后导入。');
     throw error;
   }
+  checkCancelled(signal);
   const { lines, typography } = formatted;
   if (!lines.length) throw new Error('没有找到可阅读的文字，请检查文件内容。');
   return {

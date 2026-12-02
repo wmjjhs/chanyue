@@ -21,6 +21,7 @@ export type Book = {
   listening?: ListeningState;
   completed: boolean;
   readingFinished?: boolean;
+  restoreSource?: { title: string; restoredAt: number };
   createdAt: number;
   lastReadAt: number;
   cover: number;
@@ -37,6 +38,8 @@ export type Settings = {
   speed: number;
   sentenceMode: boolean;
   maxLines: number;
+  density: 'legacy' | 'relaxed' | 'balanced' | 'compact';
+  keepAwake: boolean;
   layoutMode: 'semantic' | 'compact' | 'plain';
   cursorColor: string;
   cursorTransparent: boolean;
@@ -75,7 +78,7 @@ export const MAX_CURSOR_THICKNESS = 6;
 export const defaultSettings: Settings = {
   version: 2, font: 'song', fontSize: 28, textColor: '#364032',
   lineColor: '#eff1e7', pageColor: '#f7f7f2', speed: 240, sentenceMode: false,
-  maxLines: 6, layoutMode: 'semantic', cursorColor: '#7b9259', cursorTransparent: false, cursorThickness: 2, cursorWords: 1, cursorMode: 'pointer', cursorRow: 2,
+  maxLines: 6, density: 'legacy', keepAwake: false, layoutMode: 'semantic', cursorColor: '#7b9259', cursorTransparent: false, cursorThickness: 2, cursorWords: 1, cursorMode: 'pointer', cursorRow: 2,
   trailFade: true, trailCurrent: 100, trailRecent: 65, trailMinimum: 25, trailFadeLines: 5, trailFadeDuration: 0.4,
   ambientEnabled: false, ambientSound: 'rain', ambientVolume: 20, ambientContinuePaused: true,
   speechEngine: 'system', speechVoice: '', speechRules: '',
@@ -106,6 +109,8 @@ export function validateSettings(value: unknown): Settings {
     lineColor: color(v.lineColor, defaultSettings.lineColor),
     pageColor: color(v.pageColor, defaultSettings.pageColor),
     maxLines: Math.round(number(v.maxLines, 2, MAX_VISIBLE_LINES, defaultSettings.maxLines)),
+    density: v.density === 'relaxed' || v.density === 'balanced' || v.density === 'compact' ? v.density : 'legacy',
+    keepAwake: boolean(v.keepAwake, false),
     layoutMode: v.layoutMode === 'compact' || v.layoutMode === 'plain' ? v.layoutMode : 'semantic',
     cursorColor: color(v.cursorColor, defaultSettings.cursorColor),
     cursorTransparent: typeof v.cursorTransparent === 'boolean' ? v.cursorTransparent : defaultSettings.cursorTransparent,

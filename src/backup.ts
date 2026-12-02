@@ -6,7 +6,7 @@ import { validateBookState } from './book-state';
 
 export const MAX_BACKUP_BYTES = 100 * 1024 * 1024;
 export type BackupEntry = { book: Book; notes: ReadingNote[] };
-export type Backup = { format: 'chanyue-backup'; version: 1; exportedAt: number; settings: Settings; books: BackupEntry[] };
+export type Backup = { format: 'chanyue-backup'; version: 1; exportedAt: number; settings: Settings; books: BackupEntry[]; recovery?: { incomplete: true; warnings: string[] } };
 export type RestoreResult = { added: number; skipped: number; failed: number };
 const invalid = () => new Error('备份格式不完整、数据损坏或超过支持范围，尚未恢复任何内容。');
 const object = (value: unknown): Record<string, unknown> => {
@@ -47,10 +47,21 @@ function validateData(value: unknown, limited: boolean): Backup {
     if (b.paragraphsPreserved !== undefined) book.paragraphsPreserved = boolean(b.paragraphsPreserved);
     if (b.sample !== undefined) book.sample = boolean(b.sample);
     if (b.typographyVersion !== undefined) { if (b.typographyVersion !== 1) throw invalid(); book.typographyVersion = 1; }
+    if (b.restoreSource !== undefined) {
+      const source = object(b.restoreSource), title = string(source.title, 500);
+      if (!title.trim()) throw invalid();
+      book.restoreSource = { title, restoredAt: numeric(source.restoredAt, 0, 8_640_000_000_000_000) };
+    }
     if (!Array.isArray(entry.notes)) throw invalid();
     return { book, notes: validateNotes(entry.notes, lines.join('\n')) };
   });
-  return { format: 'chanyue-backup', version: 1, exportedAt: numeric(data.exportedAt, 0, Number.MAX_SAFE_INTEGER), settings, books };
+  const backup: Backup = { format: 'chanyue-backup', version: 1, exportedAt: numeric(data.exportedAt, 0, Number.MAX_SAFE_INTEGER), settings, books };
+  if (data.recovery !== undefined) {
+    const recovery = object(data.recovery);
+    if (recovery.incomplete !== true || !Array.isArray(recovery.warnings) || recovery.warnings.length > 5000) throw invalid();
+    backup.recovery = { incomplete: true, warnings: recovery.warnings.map(value => string(value, 2000)) };
+  }
+  return backup;
 }
 
 export function validateBackup(value: unknown): Backup { return validateData(value, true); }
@@ -72,20 +83,47 @@ export function encodeBackup(backup: Backup): string {
   if (new TextEncoder().encode(text).byteLength > MAX_BACKUP_BYTES) throw new Error('书库备份超过100 MB，本次未导出，请先拆分书库。');
   return text;
 }
+export function localBackupStamp(time = Date.now()): string {
+  const date = new Date(time), pad = (value: number) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}`;
+}
+const restoredTitle = (title: string, time: number) => `${title.slice(0, 470)}（恢复副本 ${localBackupStamp(time).slice(0, 10)}）`;
 function identity(entry: BackupEntry): string {
-  const { id: _id, ...book } = entry.book;
+  const { id: _id, restoreSource, ...book } = entry.book;
+  // 来源仅用于识别系统生成的副本名。用户随后改名或改进度/笔记仍视作不同数据。
+  if (restoreSource && book.title === restoredTitle(restoreSource.title, restoreSource.restoredAt)) book.title = restoreSource.title;
   return JSON.stringify({ book, notes: [...entry.notes].sort((a, b) => a.id.localeCompare(b.id)) });
+}
+export type RestorePreview = { added: number; identical: number; conflicts: number };
+export function previewRestore(current: BackupEntry[], incoming: BackupEntry[]): RestorePreview {
+  const known = new Set(current.map(identity)), bodies = new Set(current.map(entry => JSON.stringify(entry.book.lines)));
+  const result = { added: 0, identical: 0, conflicts: 0 };
+  for (const entry of incoming) {
+    const key = identity(entry), body = JSON.stringify(entry.book.lines);
+    if (known.has(key)) { result.identical++; continue; }
+    if (bodies.has(body)) result.conflicts++; else result.added++;
+    known.add(key); bodies.add(body);
+  }
+  return result;
 }
 export function planRestore(current: BackupEntry[], incoming: BackupEntry[]) {
   const known = new Set(current.map(identity)), ids = new Set(current.map(item => item.book.id));
+  const bodies = new Set(current.map(entry => JSON.stringify(entry.book.lines)));
   const additions: BackupEntry[] = []; let skipped = 0;
   for (const entry of incoming) {
-    const key = identity(entry);
+    const key = identity(entry), body = JSON.stringify(entry.book.lines);
     if (known.has(key)) { skipped++; continue; }
     let id = entry.book.id;
     while (ids.has(id)) id = makeId();
-    ids.add(id); known.add(key);
-    additions.push({ book: { ...entry.book, id }, notes: entry.notes });
+    const book = { ...entry.book, id };
+    if (bodies.has(body)) {
+      const title = book.restoreSource && book.title === restoredTitle(book.restoreSource.title, book.restoreSource.restoredAt) ? book.restoreSource.title : book.title;
+      const restoredAt = Date.now();
+      book.restoreSource = { title, restoredAt };
+      book.title = restoredTitle(title, restoredAt);
+    }
+    ids.add(id); known.add(key); bodies.add(body);
+    additions.push({ book, notes: entry.notes });
   }
   return { additions, skipped };
 }

@@ -43,6 +43,7 @@ export class AmbientAudio {
   private error: string | null = null;
   private listeners = new Set<() => void>();
   private suspension: ReturnType<typeof setTimeout> | null = null;
+  private loadTimeout: ReturnType<typeof setTimeout> | null = null;
 
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   getSnapshot = () => this.state;
@@ -60,7 +61,8 @@ export class AmbientAudio {
     this.epoch++;
     this.request?.abort(); this.request = null; this.pending = null;
     if (this.suspension !== null) clearTimeout(this.suspension);
-    this.suspension = null;
+    if (this.loadTimeout !== null) clearTimeout(this.loadTimeout);
+    this.suspension = null; this.loadTimeout = null;
   }
   private ramp(voice: Voice, volume: number) {
     if (voice.target === volume) return;
@@ -156,7 +158,7 @@ export class AmbientAudio {
       if (epoch === this.epoch) this.buffers.set(kind, buffer);
       return buffer;
     };
-    const timeout = setTimeout(() => {
+    const timeout = this.loadTimeout = setTimeout(() => {
       if (epoch === this.epoch) this.fail(new AudioFailure('timeout'));
     }, 10000);
     void Promise.all([resumed ?? audioStep('resume', () => context.resume()), loadBuffer()]).then(([, buffer]) => {

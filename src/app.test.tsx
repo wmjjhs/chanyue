@@ -443,7 +443,10 @@ describe('书架状态与时序分支矩阵', () => {
     const { importBook } = await import('./importer');
     vi.mocked(importBook).mockResolvedValueOnce({ ...sampleBooks[0] });
     await chooseFiles([file('重复.txt')]);
-    expect(container.textContent).toContain('相同内容');
+    expect(container.textContent).toContain('这本书已经在书架中');
+    expect(container.querySelector('.import-results .error')).toBeNull();
+    await click('.import-results .text-button');
+    expect(container.querySelector('[data-testid="reader"]')).toBeTruthy();
   });
 
   it('导入进行中关闭弹窗被阻止', async () => {
@@ -484,16 +487,56 @@ describe('书架状态与时序分支矩阵', () => {
     root = createRoot(container);
   });
 
-  it('按句推进与连续念诵偏好联动，已有偏好的书不重复写入', async () => {
-    store.books = [{ ...sampleBooks[0], readingPreference: { mode: 'reciting', fontSize: 20, speed: 120, sentenceMode: false } }];
-    await renderApp();
-    await click('.sidebar .nav-item:nth-child(2)');
-    const checkbox = container.querySelector('.settings-modal .transparent-setting input[type="checkbox"]');
-    if (checkbox) await act(async () => { (checkbox as HTMLInputElement).click(); });
-    expect(container.querySelector('.settings-modal')).toBeTruthy();
-    await click('.settings-modal .modal-footer button:last-child');
-    await click('.book-cover-area');
+  it('念诵中改字号或快捷速度保留原阅读句末暂停偏好', async () => {
+    const { saveBookState } = await import('./storage');
+    store.books = [{ ...sampleBooks[0], readingPreference: { mode: 'reciting', fontSize: 20, speed: 120, sentenceMode: true } }];
+    await renderApp(); await click('.book-cover-area');
+    await click('[data-testid="reader"] button:nth-child(2)');
+    expect(container.querySelector('#sentence-mode').checked).toBe(true);
+    expect(container.querySelector('#sentence-mode').disabled).toBe(true);
+    await change('#font-size', '24', 'input');
+    await click('.settings-footer-actions .primary-button');
+    expect(saveBookState.mock.lastCall[1].readingPreference).toMatchObject({ mode: 'reciting', sentenceMode: true, fontSize: 24 });
+    await click('[data-testid="quick-speed"]');
+    expect(saveBookState.mock.lastCall[1].readingPreference).toMatchObject({ mode: 'reciting', sentenceMode: true, speed: 140 });
+  });
+
+  it('PDF需确认解析样本才保存并支持立即打开', async () => {
+    const { importBook } = await import('./importer'), { saveBook } = await import('./storage');
+    vi.mocked(importBook).mockResolvedValueOnce({ ...sampleBooks[0], id: 'pdf-new', title: '待确认PDF', sample: false, format: 'PDF', lines: ['完全不同的PDF正文'] });
+    await renderApp(); await click('.import-top');
+    await chooseFiles([file('待确认.pdf')]);
+    expect(container.querySelector('.import-preview')).toBeTruthy();
+    expect(saveBook).not.toHaveBeenCalled();
+    await click('.import-preview .primary-button');
+    expect(saveBook).toHaveBeenCalledOnce();
+    await click('.import-modal > .primary-button');
     expect(container.querySelector('[data-testid="reader"]')).toBeTruthy();
+    expect(container.querySelector('.import-modal')).toBeNull();
+  });
+
+  it('取消剩余导入不入库当前未完成项，保留已完成书', async () => {
+    const { importBook } = await import('./importer'), { saveBook } = await import('./storage');
+    let done;
+    vi.mocked(importBook).mockResolvedValueOnce({ ...sampleBooks[0], id: 'first-import', lines: ['第一本新内容'] }).mockImplementationOnce(() => new Promise(resolve => { done = resolve; }));
+    await renderApp(); await click('.import-top');
+    await chooseFiles([file('1.txt'), file('2.txt'), file('3.txt')]);
+    expect(saveBook).toHaveBeenCalledTimes(1);
+    await click('.import-cancel');
+    await act(async () => { done({ ...sampleBooks[0], id: 'cancelled', lines: ['取消内容'] }); });
+    expect(saveBook).toHaveBeenCalledTimes(1);
+    expect(importBook).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('.import-results').textContent).toContain('已取消');
+  });
+
+  it('数据警告不隐藏正常书籍，保留显式备份入口', async () => {
+    const { loadBooks } = await import('./storage');
+    vi.mocked(loadBooks).mockImplementationOnce(async warn => { warn('一本书正文异常，原文件保留。'); return sampleBooks; });
+    await renderApp();
+    expect(container.querySelectorAll('.book-card')).toHaveLength(3);
+    expect(container.querySelector('.library-warnings').textContent).toContain('原文件保留');
+    await click('.library-warnings .secondary-button');
+    expect(container.querySelector('[data-testid="backup"]')).toBeTruthy();
   });
 
   it('管理面板空标题、无来源书籍与取消操作', async () => {

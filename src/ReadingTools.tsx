@@ -1,6 +1,9 @@
 // 版权所有：波哥
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Bookmark, Search, Quote, Pencil, Trash2, ArrowUpLeft } from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
+import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
 import { Modal } from './components';
 import { makeId, type Book } from './model';
 import { loadNotes, mutateNotes } from './storage';
@@ -8,10 +11,15 @@ import { contextAt, excerptAt, excerptContextAt, currentContentsIndex, searchBoo
 
 export type ReadingToolsView = { tab: 'contents' | 'search' | 'notes'; query: string; hit: number | null };
 type Draft = { value: ReadingNote; context: ReturnType<typeof excerptContextAt>; editing: boolean; dirty: boolean; expected?: string };
-export function ReadingTools({ book, source, view, onViewChange, onClose, onJump, canReturn, onReturn, onPractice, onMode, onFocus, onSpeechRate }: {
+export function exportNotesText(book: Book, notes: ReadingNote[], format: 'txt' | 'json'): string {
+  if (format === 'json') return JSON.stringify({ copyright: '版权所有：波哥', version: 1, title: book.title, notes }, null, 2);
+  return ['版权所有：波哥', `${book.title} · 书签与摘录`, ...notes.map(note => `\n${note.kind === 'excerpt' ? '摘录' : '书签'} · 原文位置 ${note.start}\n${note.kind === 'excerpt' ? note.quote : contextAt(book.lines.join('\n'), note.start).text}${note.note ? `\n备注：${note.note}` : ''}`)].join('\n');
+}
+export function ReadingTools({ book, source, view, onViewChange, onClose, onJump, canReturn, onReturn, onFocus, initialExcerpt }: {
   book: Book; source: number; view: ReadingToolsView; onViewChange: (change: Partial<ReadingToolsView>) => void;
-  onClose: () => void; onJump: (source: number) => void; canReturn: boolean; onReturn: () => void; onPractice: () => Promise<void>;
-  onMode: (mode: 'reading' | 'reciting' | 'practice' | 'listening') => Promise<void>; onFocus: () => void; onSpeechRate: (rate: number) => Promise<void>;
+  onClose: () => void; onJump: (source: number) => void; canReturn: boolean; onReturn: () => void; onPractice?: () => Promise<void>;
+  onMode?: (mode: 'reading' | 'reciting' | 'practice' | 'listening') => Promise<void>; onFocus: () => void; onSpeechRate?: (rate: number) => Promise<void>;
+  initialExcerpt?: { start: number; end: number };
 }) {
   const text = useMemo(() => book.lines.join('\n'), [book.lines]);
   const { tab, query } = view;
@@ -22,6 +30,8 @@ export function ReadingTools({ book, source, view, onViewChange, onClose, onJump
   const searching = composing || query !== settledQuery;
   const [notes, setNotes] = useState<ReadingNote[]>([]), [loading, setLoading] = useState(true), [loadError, setLoadError] = useState(false);
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
+  const [manualCopy, setManualCopy] = useState('');
+  const excerptOpened = useRef(false);
   const [draft, setDraft] = useState<Draft | null>(null), [discard, setDiscard] = useState<'close' | 'editor' | null>(null), [remove, setRemove] = useState<string | null>(null);
   const alive = useRef(true), inFlight = useRef(false), selection = useRef<HTMLTextAreaElement>(null);
   const currentEntry = useRef<HTMLButtonElement>(null), lastHit = useRef<HTMLButtonElement>(null);
@@ -73,6 +83,49 @@ export function ReadingTools({ book, source, view, onViewChange, onClose, onJump
     setDraft({ value: existing ?? { id: makeId(), kind, ...range, note: '', createdAt: Date.now(), updatedAt: Date.now() }, context: excerptContextAt(text, range.start, range.end), editing: !!existing, dirty: !existing, expected: existing ? noteRevision(existing) : undefined });
     setError(''); setNotice(''); setRemove(null);
   };
+  useEffect(() => {
+    if (!initialExcerpt || loading || loadError || excerptOpened.current) return;
+    excerptOpened.current = true;
+    const { start, end } = initialExcerpt;
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end > text.length || end <= start || end - start > MAX_EXCERPT || safeBoundary(text, start) !== start || safeBoundary(text, end, true) !== end) {
+      setError('所选文字范围无效或过长，请重新选择当前可见正文。'); return;
+    }
+    begin('excerpt', start, end);
+  }, [initialExcerpt, loading, loadError]);
+  const bookmark = () => {
+    const at = safeBoundary(text, Math.floor(source));
+    if (notes.some(note => note.kind === 'bookmark' && note.start === at)) { setNotice('当前位置已有书签，可在列表中编辑备注。'); return; }
+    const now = Date.now();
+    void persist({ type: 'put', value: { id: makeId(), kind: 'bookmark', start: at, end: at, quote: '', note: '', createdAt: now, updatedAt: now } });
+  };
+  const copyExcerpt = async (quote: string) => {
+    setError(''); setNotice('');
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('unavailable');
+      await navigator.clipboard.writeText(quote);
+      if (alive.current) { setManualCopy(''); setNotice('已复制摘录'); }
+    } catch { if (alive.current) { setError('无法自动复制，可在下方文本框中长按或选中复制。'); setManualCopy(quote); } }
+  };
+  const exportNotes = async (format: 'txt' | 'json') => {
+    if (inFlight.current || loading || loadError) return;
+    inFlight.current = true; setBusy(true); setError(''); setNotice('');
+    try {
+      const data = exportNotesText(book, notes, format);
+      const name = `${book.title.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 60) || '本书'}-笔记.${format}`;
+      if (Capacitor.isNativePlatform()) {
+        const path = `notes-${Date.now()}-${makeId()}.${format}`;
+        const file = await Filesystem.writeFile({ directory: Directory.Cache, path, data, encoding: Encoding.UTF8 });
+        await Share.share({ title: name, files: [file.uri], dialogTitle: '导出本书笔记' });
+      } else {
+        const url = URL.createObjectURL(new Blob([data], { type: format === 'json' ? 'application/json;charset=utf-8' : 'text/plain;charset=utf-8' }));
+        const link = document.createElement('a'); link.href = url; link.download = name;
+        document.body.append(link);
+        try { link.click(); } finally { link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); }
+      }
+      if (alive.current) setNotice('已发起笔记导出，请在下载或分享位置确认文件；本书进度未改变。');
+    } catch { if (alive.current) setError('笔记未导出：分享可能已取消或设备空间不足。原记录未修改，可以重试。'); }
+    finally { inFlight.current = false; if (alive.current) setBusy(false); }
+  };
   const edit = (value: ReadingNote) => { setDraft({ value: { ...value }, context: excerptContextAt(text, value.start, value.end), editing: true, dirty: false, expected: noteRevision(value) }); setError(''); setNotice(''); };
   const selectExcerpt = () => {
     const area = selection.current;
@@ -98,13 +151,6 @@ export function ReadingTools({ book, source, view, onViewChange, onClose, onJump
     if (start !== draft.value.start || end !== draft.value.end) setDraft({ ...draft, value: { ...draft.value, start, end, quote: text.slice(start, end) }, dirty: true });
     setError('');
   };
-  const useMode = async (action: () => Promise<void>) => {
-    if (inFlight.current) return;
-    inFlight.current = true; setBusy(true); setError('');
-    try { await action(); }
-    catch { if (alive.current) setError('本书使用方式未保存，请检查空间后重试。'); }
-    finally { inFlight.current = false; if (alive.current) setBusy(false); }
-  };
   const percentage = (at: number) => `${Math.min(100, Math.floor(at / Math.max(1, text.length) * 100))}%`;
   const disabled = loading || loadError || busy;
   const jump = (target: number) => {
@@ -116,6 +162,7 @@ export function ReadingTools({ book, source, view, onViewChange, onClose, onJump
     <div className="tools-summary"><span>定位后保持暂停，随时回到原处</span>{canReturn && !draft && <button className="text-button" disabled={busy} onClick={() => { if (!inFlight.current) onReturn(); }}><ArrowUpLeft size={14} />返回刚才</button>}</div>
     {error && <p className="error-note" role="alert">{error}</p>}
     {notice && <p className="tools-notice" role="status">{notice}</p>}
+    {manualCopy && <label className="tools-manual-copy">手动复制摘录<textarea readOnly rows={4} value={manualCopy} onFocus={event => event.currentTarget.select()} /></label>}
     {discard ? <div className="tools-discard"><p>有尚未保存的编辑，要放弃吗？</p><div className="tools-actions"><button className="secondary-button" onClick={() => setDiscard(null)}>继续编辑</button><button className="danger-button" onClick={() => { if (discard === 'close') onClose(); else { setDraft(null); setDiscard(null); } }}>{discard === 'close' ? '放弃并关闭' : '放弃编辑'}</button></div></div> : draft ? <div className="tools-editor">
       <p className="field-note">原文位置 {percentage(draft.value.start)} · {draft.editing ? '修改已有记录' : '新增记录'}</p>
       {draft.value.kind === 'excerpt' ? <>
@@ -154,11 +201,10 @@ export function ReadingTools({ book, source, view, onViewChange, onClose, onJump
           <ol className="tools-list">{!searching && results.hits.map(hit => <li key={hit.start}><button ref={view.hit === hit.start ? lastHit : undefined} className="tools-result search-result" aria-current={view.hit === hit.start ? 'true' : undefined} onClick={() => jump(hit.start)}><span>{hit.before}<mark>{hit.match}</mark>{hit.after}</span><small>{view.hit === hit.start ? '上次查看' : percentage(hit.start)}</small></button><button className="text-button tools-save-result" disabled={disabled} onClick={() => begin('excerpt', hit.start, hit.end)}><Quote size={14} />摘录匹配文字</button></li>)}</ol>
           {settledQuery.trim() && !results.hits.length && !searching && <p className="tools-empty">没有找到，试试更短的关键词。</p>}
         </>}
-        {tab === 'notes' && <><div className="tools-actions"><button className="secondary-button" disabled={disabled || notes.length >= MAX_NOTES} onClick={() => begin('bookmark')}><Bookmark size={16} />记住当前位置</button><button className="secondary-button" disabled={disabled || notes.length >= MAX_NOTES} onClick={() => begin('excerpt')}><Quote size={16} />摘录当前句</button></div><p className="field-note">{loading ? '正在读取本书记录…' : `${notes.length} / ${MAX_NOTES} 条 · 仅保存于当前设备，删除书籍也会删除这些记录`}</p>{!loading && !notes.length && !loadError && <p className="tools-empty">把值得再读的位置留下来。<br />不打卡，不催促，只为下次找得到。</p>}<ol className="tools-list">{notes.map(note => <li key={note.id} className="tools-note"><button className="tools-result" onClick={() => jump(note.start)} disabled={busy}><span><small>{note.kind === 'bookmark' ? '书签' : '摘录'} · {percentage(note.start)}</small><span className="tools-note-preview">{note.kind === 'excerpt' ? note.quote : contextAt(text, note.start).text}</span>{note.note && <em className="tools-note-preview">{note.note}</em>}</span></button>{remove === note.id ? <div className="tools-actions"><span>删除这条记录？</span><button className="text-button" disabled={busy} onClick={() => setRemove(null)}>取消</button><button className="text-button danger" disabled={busy} onClick={() => void persist({ type: 'remove', id: note.id, expected: noteRevision(note) })}>确认删除</button></div> : <div className="tools-note-actions"><button className="text-button" disabled={disabled} onClick={() => edit(note)}><Pencil size={14} />编辑</button><button className="text-button" disabled={disabled} onClick={() => { setRemove(note.id); setNotice(''); }}><Trash2 size={14} />删除</button></div>}</li>)}</ol></>}
+        {tab === 'notes' && <><div className="tools-actions"><button className="secondary-button" disabled={disabled || notes.length >= MAX_NOTES} onClick={bookmark}><Bookmark size={16} />记住当前位置</button><button className="secondary-button" disabled={disabled || notes.length >= MAX_NOTES} onClick={() => begin('excerpt')}><Quote size={16} />摘录当前句</button></div><p className="field-note">{loading ? '正在读取本书记录…' : `${notes.length} / ${MAX_NOTES} 条 · 仅保存于当前设备，删除书籍也会删除这些记录`}</p>{!loading && !notes.length && !loadError && <p className="tools-empty">把值得再读的位置留下来。<br />不打卡，不催促，只为下次找得到。</p>}<ol className="tools-list">{notes.map(note => <li key={note.id} className="tools-note"><button className="tools-result" onClick={() => jump(note.start)} disabled={busy}><span><small>{note.kind === 'bookmark' ? '书签' : '摘录'} · {percentage(note.start)}</small><span className="tools-note-preview">{note.kind === 'excerpt' ? note.quote : contextAt(text, note.start).text}</span>{note.note && <em className="tools-note-preview">{note.note}</em>}</span></button>{remove === note.id ? <div className="tools-actions"><span>删除这条记录？</span><button className="text-button" disabled={busy} onClick={() => setRemove(null)}>取消</button><button className="text-button danger" disabled={busy} onClick={() => void persist({ type: 'remove', id: note.id, expected: noteRevision(note) })}>确认删除</button></div> : <div className="tools-note-actions">{note.kind === 'excerpt' && <button className="text-button" disabled={busy} onClick={() => void copyExcerpt(note.quote)}>复制摘录</button>}<button className="text-button" disabled={disabled} onClick={() => edit(note)}><Pencil size={14} />编辑</button><button className="text-button" disabled={disabled} onClick={() => { setRemove(note.id); setNotice(''); }}><Trash2 size={14} />删除</button></div>}</li>)}</ol></>}
       </section>
-      <div className="book-mode"><label>本书方式 <select aria-label="本书使用方式" disabled={busy} value={book.readingPreference?.mode ?? 'reading'} onChange={event => void useMode(() => onMode(event.target.value as 'reading' | 'reciting' | 'practice' | 'listening'))}><option value="reading">阅读</option><option value="reciting">连续念诵</option><option value="practice">背诵</option><option value="listening">听书</option></select></label><button className="text-button" disabled={busy} onClick={() => { if (!inFlight.current) onFocus(); }}>收起操作区</button></div>
-      {book.readingPreference?.mode === 'listening' && <div className="listening-options"><label>听书语速 <select aria-label="听书语速" disabled={busy} value={book.listening?.rate ?? 1} onChange={event => void useMode(() => onSpeechRate(Number(event.target.value)))}>{[0.5, 0.75, 1, 1.25, 1.5, 2].map(rate => <option key={rate} value={rate}>{rate} 倍</option>)}</select></label><p className="field-note">可在右上角「阅读设置 → 听书朗读」切换系统语音或本地神经语音、挑选音色并补充多音字读音。两种引擎都在手机本地合成，不上传正文、不使用云端语音。按句同步，暂停后重读当前句；进入后台或锁屏暂停。听书期间不播放环境音，阅读设置中的字/分钟不影响听书。</p></div>}
-      <button className="text-button practice-entry" disabled={busy} onClick={() => void useMode(onPractice)}>{book.practice ? '继续上次背诵' : '从当前位置练习小段背诵'}</button>
+      {tab === 'notes' && <div className="tools-export" role="group" aria-label="导出本书笔记"><button className="secondary-button" disabled={disabled || !notes.length} onClick={() => void exportNotes('txt')}>导出 TXT</button><button className="secondary-button" disabled={disabled || !notes.length} onClick={() => void exportNotes('json')}>导出 JSON</button><p className="field-note">仅导出本书书签、摘录与备注，不包含整本正文或阅读进度。</p></div>}
+      <div className="book-mode"><button className="text-button" disabled={busy} onClick={() => { if (!inFlight.current) onFocus(); }}>进入专注阅读</button></div>
     </>}
   </Modal>;
 }

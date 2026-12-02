@@ -3,7 +3,8 @@ import { progressOf, textLength, type Book, type Settings } from './model';
 import { DEFAULT_PARTIAL_MASK, validatePartialMask, type MaskLevel, type PartialMask } from './sentence-reading';
 import { fixedPracticeUnits, practiceRange } from './practice-layout';
 import { currentContentsIndex } from './reading-tools';
-export type PracticeState = { source: number; span: number; mask: MaskLevel; unit: 'paragraph' | 'sentence'; partialMask?: PartialMask };
+export type PracticeReview = { source: number; unit: 'paragraph' | 'sentence'; rating: 'again' | 'known' };
+export type PracticeState = { source: number; span: number; mask: MaskLevel; unit: 'paragraph' | 'sentence'; partialMask?: PartialMask; reviews?: PracticeReview[] };
 export type ListeningState = { source: number; completed: boolean; rate: number };
 export type ReadingPreference = { mode: 'reading' | 'reciting' | 'practice' | 'listening'; sentenceMode: boolean; fontSize: number; speed: number };
 export type BookState = { practice?: PracticeState; readingPreference?: ReadingPreference; listening?: ListeningState; readingFinished?: boolean };
@@ -64,6 +65,17 @@ export function validateBookState(value: unknown, length: number): BookState {
     if (!p || typeof p !== 'object' || !Number.isInteger(p.source) || p.source < 0 || p.source > length || !Number.isInteger(p.span) || p.span < 1 || p.span > 4 || !['full', 'partial', 'cue', 'hidden'].includes(p.mask) || !['paragraph', 'sentence'].includes(p.unit)) throw new Error('背诵记录格式无效。');
     result.practice = { source: p.source, span: p.span, mask: p.mask, unit: p.unit };
     if (p.partialMask !== undefined) result.practice.partialMask = validatePartialMask(p.partialMask);
+    if (p.reviews !== undefined) {
+      if (!Array.isArray(p.reviews) || p.reviews.length > 200) throw new Error('练习标记最多200条。');
+      const keys = new Set<string>();
+      result.practice.reviews = p.reviews.map(review => {
+        if (!review || !Number.isInteger(review.source) || review.source < 0 || review.source > length || !['paragraph', 'sentence'].includes(review.unit) || !['again', 'known'].includes(review.rating)) throw new Error('练习标记无效。');
+        const key = `${review.unit}:${review.source}`;
+        if (keys.has(key)) throw new Error('练习标记重复。');
+        keys.add(key);
+        return { source: review.source, unit: review.unit, rating: review.rating };
+      });
+    }
   }
   if (data.listening !== undefined) {
     const p = data.listening as ListeningState;

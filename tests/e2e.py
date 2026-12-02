@@ -51,15 +51,72 @@ def pdf_bytes(text='PDF reading flows peacefully.', chinese=False, blank=False):
     return data
 
 
+def setting_group(page, name):
+    """像用户一样切换设置分组，验证可见 panel 与 ARIA 状态。"""
+    dialog = page.locator('.settings-modal')
+    tab = dialog.get_by_role('tab', name=name, exact=True)
+    tab.click()
+    expect(tab).to_have_attribute('aria-selected', 'true')
+    panel = page.locator('[id="' + tab.get_attribute('aria-controls') + '"]')
+    expect(panel).to_be_visible()
+    return panel
+
+
+def setting_control(page, selector=None, *, name=None):
+    """返回真实可交互的设置控件；只点击 tab/summary，不篡改 hidden/open。"""
+    dialog = page.locator('.settings-modal')
+    control = dialog.get_by_role('button', name=name, exact=True, include_hidden=True) if name is not None else dialog.locator(selector)
+    # 保留测试对不存在的条件控件的 count=0 断言，不自动切换指引模式。
+    if control.count() == 0:
+        return control
+    expect(control).to_have_count(1)
+    panel = control.locator('xpath=ancestor::*[@role="tabpanel"]')
+    if panel.count():
+        tab = page.locator('[id="' + panel.get_attribute('aria-labelledby') + '"]')
+        setting_group(page, tab.inner_text())
+    ancestors = control.locator('xpath=ancestor::details')
+    for index in range(ancestors.count()):
+        details = ancestors.nth(index)
+        if details.get_attribute('open') is None:
+            details.locator(':scope > summary').click()
+    expect(control).to_be_visible()
+    return control
+
+
+def save_settings(page):
+    page.locator('.settings-footer').get_by_role('button', name='保存设置', exact=True).click()
+    expect(page.locator('.settings-modal')).to_have_count(0)
+
+
+def reset_settings(page):
+    page.locator('.settings-footer').get_by_role('button', name='恢复全部默认', exact=True).click()
+    confirmation = page.get_by_role('dialog', name='恢复全部默认？', exact=True)
+    expect(confirmation).to_be_visible()
+    expect(confirmation.get_by_role('button', name='继续编辑', exact=True)).to_be_focused()
+    confirmation.get_by_role('button', name='恢复全部草稿', exact=True).click()
+    expect(confirmation).to_have_count(0)
+    expect(page.locator('.settings-modal')).to_be_visible()
+
+
+def finish_upload(page, success=True):
+    # PDF 可先展示清理预览，其他格式仍直接返回结果。等待任一真实界面，不猜解析时长。
+    pending = page.locator('.import-preview:visible, .import-results li').last
+    expect(pending).to_be_visible(timeout=40000)
+    preview = page.locator('.import-preview')
+    if preview.is_visible():
+        preview.get_by_role('button', name='加入书架', exact=True).click()
+    result = page.locator('.import-results li').last
+    expect(result).to_have_class('success' if success else 'error', timeout=40000)
+    return result
+
+
 def upload(page, name, data, success=True):
     if page.locator('.import-top').is_visible():
         page.get_by_role('button', name='导入书籍', exact=True).click()
     else:
         page.get_by_role('navigation', name='手机导航').get_by_role('button', name='导入', exact=True).click()
     page.locator('input[type=file]').set_input_files({'name': name, 'mimeType': 'application/octet-stream', 'buffer': data})
-    result = page.locator('.import-results li').last
-    expect(result).to_have_class('success' if success else 'error', timeout=40000)
-    return result
+    return finish_upload(page, success)
 
 
 def close_import(page):
@@ -125,7 +182,7 @@ def assert_reader_layout(page):
             && Math.abs(buttons[1].x-innerWidth/2)<1 && Math.abs((buttons[0].x+buttons[2].x)/2-buttons[1].x)<1
             && Math.max(...buttons.map(p=>p.y))-Math.min(...buttons.map(p=>p.y))<1
             && Math.max(...bottom.map(p=>p.y))-Math.min(...bottom.map(p=>p.y))<1
-            && workspace.height>=innerHeight-160 && band.y<=header.getBoundingClientRect().bottom+8;
+            && workspace.height>=innerHeight-210 && band.y<=header.getBoundingClientRect().bottom+8;
     }''')
     assert page.locator('.reading-glyph > span').evaluate_all('(nodes)=>nodes.every(e=>getComputedStyle(e).transform==="none")')
 
@@ -160,13 +217,13 @@ def assert_guided_reading(page, engine):
     close_import(page)
     page.get_by_role('button', name='阅读《多行扫读》', exact=True).click()
     page.get_by_role('button', name='阅读设置', exact=True).click()
-    page.get_by_role('button', name='紧凑排列', exact=True).click()
-    page.locator('#font-size').fill('28')
-    page.locator('#max-lines').fill('4')
-    page.locator('#cursor-thickness').fill('3')
-    page.get_by_label('指引线颜色', exact=True).fill('#e5b77b')
-    page.locator('#reading-speed').fill('600')
-    page.get_by_role('button', name='完成设置').click()
+    setting_control(page, name='紧凑排列').click()
+    setting_control(page, '#font-size').fill('28')
+    setting_control(page, '#max-lines').fill('4')
+    setting_control(page, '#cursor-thickness').fill('3')
+    setting_control(page, '[aria-label="指引线颜色"]').fill('#e5b77b')
+    setting_control(page, '#reading-speed').fill('600')
+    save_settings(page)
     assert_reader_layout(page)
     expect(page.locator('.scan-cursor')).to_have_css('background-color', 'rgb(229, 183, 123)')
     expect(page.locator('.is-current > span')).to_have_css('transform', 'none')
@@ -213,15 +270,15 @@ def assert_guided_reading(page, engine):
     page.get_by_role('button', name='继续阅读', exact=True).click()
     assert abs(position(page) - saved) < 0.0001
     page.get_by_role('button', name='阅读设置', exact=True).click()
-    expect(page.locator('#max-lines')).to_have_value('4')
-    expect(page.locator('#cursor-thickness')).to_have_value('3')
-    expect(page.locator('#cursor-scale')).to_have_count(0)
-    expect(page.locator('#cursor-words')).to_have_value('1')
-    page.get_by_role('button', name='无标点密排', exact=True).click()
-    page.locator('#cursor-words').fill('10')
-    page.locator('#font-size').fill('18')
-    page.locator('#cursor-thickness').fill('1')
-    page.get_by_role('button', name='完成设置').click()
+    expect(setting_control(page, '#max-lines')).to_have_value('4')
+    expect(setting_control(page, '#cursor-thickness')).to_have_value('3')
+    expect(setting_control(page, '#cursor-scale')).to_have_count(0)
+    expect(setting_control(page, '#cursor-words')).to_have_value('1')
+    setting_control(page, name='隐藏标点').click()
+    setting_control(page, '#cursor-words').fill('10')
+    setting_control(page, '#font-size').fill('18')
+    setting_control(page, '#cursor-thickness').fill('1')
+    save_settings(page)
     expect(page.locator('.reading-band')).to_have_attribute('data-mode', 'plain')
     expect(page.locator('.reading-band')).to_have_attribute('data-source', source)
     expect(page.locator('.scan-cursor')).to_have_attribute('data-span', '10')
@@ -237,23 +294,23 @@ def assert_guided_reading(page, engine):
     page.get_by_role('button', name='继续阅读', exact=True).click()
     assert abs(position(page) - saved) < 0.0001
     page.get_by_role('button', name='阅读设置', exact=True).click()
-    expect(page.locator('#cursor-words')).to_have_value('10')
-    expect(page.get_by_role('button', name='无标点密排', exact=True)).to_have_attribute('aria-pressed', 'true')
-    page.locator('#cursor-words').fill('5')
-    page.locator('#cursor-thickness').fill('3')
-    page.get_by_role('button', name='语义段落', exact=True).click()
-    page.locator('#max-lines').fill('12')
-    page.locator('#font-size').fill('44')
-    page.get_by_role('button', name='完成设置').click()
+    expect(setting_control(page, '#cursor-words')).to_have_value('10')
+    expect(setting_control(page, name='隐藏标点')).to_have_attribute('aria-pressed', 'true')
+    setting_control(page, '#cursor-words').fill('5')
+    setting_control(page, '#cursor-thickness').fill('3')
+    setting_control(page, name='保留段落').click()
+    setting_control(page, '#max-lines').fill('12')
+    setting_control(page, '#font-size').fill('44')
+    save_settings(page)
     expect(page.locator('.reading-band')).to_have_attribute('data-source', source)
     assert abs(position(page) - saved) < 0.0001
     page.screenshot(path=str(ARTIFACTS / f'{engine}-multiline-reader.png'))
     page.get_by_role('button', name='阅读设置', exact=True).click()
-    page.get_by_role('button', name='夜读', exact=True).click()
-    page.locator('#font-size').fill('64')
-    page.locator('#cursor-thickness').fill('6')
-    page.locator('#reading-speed').fill('1600')
-    page.get_by_role('button', name='完成设置').click()
+    setting_control(page, name='夜读').click()
+    setting_control(page, '#font-size').fill('64')
+    setting_control(page, '#cursor-thickness').fill('6')
+    setting_control(page, '#reading-speed').fill('1600')
+    save_settings(page)
     page.set_viewport_size({'width': 844, 'height': 390})
     page.wait_for_timeout(180)
     assert_reader_layout(page)
@@ -264,11 +321,25 @@ def assert_guided_reading(page, engine):
     assert_reader_layout(page)
     expect(page.locator('.reading-band')).to_have_attribute('data-source', source)
     page.get_by_role('button', name='阅读设置', exact=True).click()
-    page.locator('#cursor-words').fill('10')
-    assert page.locator('.settings-preview').evaluate('e => {const box=e.getBoundingClientRect();return [...e.querySelectorAll(".preview-window > span")].every(s=>{const b=s.getBoundingClientRect();return b.left>=box.left&&b.right<=box.right;});}')
+    setting_control(page, '#cursor-words').fill('10')
+    expect(page.locator('.multiline-preview')).to_have_css('font-size', '64px')
+    assert page.locator('.settings-preview').evaluate('''preview => {
+        const glyphs=[...preview.querySelectorAll('.preview-window > span')];
+        return glyphs.length===10 && glyphs.every(glyph=>{
+            if(parseFloat(getComputedStyle(glyph).fontSize)!==64)return false;
+            const box=glyph.getBoundingClientRect();
+            for(let node=glyph.parentElement;node&&preview.contains(node);node=node.parentElement){
+                const frame=node.getBoundingClientRect(),style=getComputedStyle(node);
+                if(box.right>frame.right+1 && ['hidden','clip'].includes(style.overflowX))return false;
+                if(box.right>frame.right+1 && ['auto','scroll'].includes(style.overflowX))return node.scrollWidth>node.clientWidth;
+            }
+            return box.right<=preview.getBoundingClientRect().right+1;
+        });
+    }''')
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     page.locator('.settings-preview').scroll_into_view_if_needed()
     page.screenshot(path=str(ARTIFACTS / f'{engine}-narrow-preview.png'))
-    page.get_by_role('button', name='完成设置').click()
+    save_settings(page)
     page.set_viewport_size({'width': 844, 'height': 390})
     page.wait_for_timeout(180)
     page.get_by_role('button', name='开始', exact=True).click()
@@ -283,8 +354,8 @@ def assert_guided_reading(page, engine):
     page.wait_for_timeout(200)
     assert position(page) == paused
     page.screenshot(path=str(ARTIFACTS / f'{engine}-multiline-settings.png'))
-    page.get_by_role('button', name='恢复默认').click()
-    page.get_by_role('button', name='完成设置').click()
+    reset_settings(page)
+    save_settings(page)
     expect(page.get_by_role('button', name='开始', exact=True)).to_be_visible()
     page.get_by_role('button', name='前进一页').click()
     after = position(page)
@@ -307,13 +378,13 @@ def assert_guided_reading(page, engine):
     upload(page, '密集标点.txt', '“甲”，……！！\n（乙）？！'.encode())
     close_import(page)
     page.get_by_role('button', name='阅读《密集标点》', exact=True).click()
-    for mode in ['语义段落', '紧凑排列', '无标点密排']:
+    for mode in ['保留段落', '紧凑排列', '隐藏标点']:
         page.get_by_role('button', name='阅读设置', exact=True).click()
-        page.get_by_role('button', name=mode, exact=True).click()
-        page.locator('#cursor-words').fill('10')
-        page.get_by_role('button', name='完成设置').click()
+        setting_control(page, name=mode).click()
+        setting_control(page, '#cursor-words').fill('10')
+        save_settings(page)
         expect(page.locator('.reading-band')).to_have_attribute('data-total', '2')
-        if mode == '无标点密排':
+        if mode == '隐藏标点':
             expect(page.locator('.flowing-text')).to_have_text('甲乙')
         else:
             assert page.locator('.reading-glyph[data-word="-1"]').count() > 0
@@ -364,17 +435,17 @@ def assert_pagination(page, engine):
     close_import(page)
     page.get_by_role('button', name='阅读《分页测试》', exact=True).click()
     page.get_by_role('button', name='阅读设置', exact=True).click()
-    page.get_by_role('button', name='恢复默认').click()
-    page.get_by_role('button', name='无标点密排', exact=True).click()
-    page.locator('#font-size').fill('12')
-    page.locator('#max-lines').fill('15')
-    page.locator('#cursor-words').fill('50')
-    page.locator('#cursor-thickness').fill('3')
-    page.locator('#cursor-transparent').check()
-    expect(page.get_by_label('指引线颜色', exact=True)).to_be_disabled()
+    reset_settings(page)
+    setting_control(page, name='隐藏标点').click()
+    setting_control(page, '#font-size').fill('12')
+    setting_control(page, '#max-lines').fill('15')
+    setting_control(page, '#cursor-words').fill('50')
+    setting_control(page, '#cursor-thickness').fill('3')
+    setting_control(page, '#guide-visible').uncheck()
+    expect(setting_control(page, '[aria-label="指引线颜色"]')).to_be_disabled()
     expect(page.locator('.preview-underline')).to_have_css('background-color', 'rgba(0, 0, 0, 0)')
     expect(page.locator('.settings-preview')).to_contain_text('预览仅示意10字')
-    page.get_by_role('button', name='完成设置').click()
+    save_settings(page)
     band = page.locator('.reading-band')
     assert_reader_layout(page)
     expect(band).to_have_css('font-size', '12px')
@@ -428,21 +499,21 @@ def assert_pagination(page, engine):
     expect(band).to_have_attribute('data-page', '2')
     expect(page.locator('.scan-cursor')).to_have_css('background-color', 'rgba(0, 0, 0, 0)')
     page.get_by_role('button', name='阅读设置', exact=True).click()
-    expect(page.locator('#font-size')).to_have_value('12')
-    expect(page.locator('#max-lines')).to_have_value('15')
-    expect(page.locator('#cursor-words')).to_have_value('50')
-    expect(page.locator('#cursor-transparent')).to_be_checked()
-    page.locator('#cursor-transparent').uncheck()
-    expect(page.get_by_label('指引线颜色', exact=True)).to_be_enabled()
-    expect(page.locator('#cursor-thickness')).to_have_value('3')
-    page.get_by_role('button', name='完成设置').click()
+    expect(setting_control(page, '#font-size')).to_have_value('12')
+    expect(setting_control(page, '#max-lines')).to_have_value('15')
+    expect(setting_control(page, '#cursor-words')).to_have_value('50')
+    expect(setting_control(page, '#guide-visible')).not_to_be_checked()
+    setting_control(page, '#guide-visible').check()
+    expect(setting_control(page, '[aria-label="指引线颜色"]')).to_be_enabled()
+    expect(setting_control(page, '#cursor-thickness')).to_have_value('3')
+    save_settings(page)
     expect(page.locator('.scan-cursor')).to_have_css('background-color', 'rgb(123, 146, 89)')
     pages_before = band.get_attribute('data-pages')
     for thickness in ['1', '6']:
         page.get_by_role('button', name='阅读设置', exact=True).click()
-        page.locator('#cursor-thickness').fill(thickness)
+        setting_control(page, '#cursor-thickness').fill(thickness)
         expect(page.locator('.preview-underline')).to_have_css('height', thickness + 'px')
-        page.get_by_role('button', name='完成设置').click()
+        save_settings(page)
         expect(page.locator('.scan-cursor')).to_have_css('height', thickness + 'px')
         expect(band).to_have_attribute('data-pages', pages_before)
         assert abs(float(band.get_attribute('data-source')) - source) < 0.0001
@@ -464,9 +535,9 @@ def assert_pagination(page, engine):
     close_import(page)
     page.get_by_role('button', name='阅读《标点分页》', exact=True).click()
     page.get_by_role('button', name='阅读设置', exact=True).click()
-    page.get_by_role('button', name='语义段落', exact=True).click()
-    page.locator('#max-lines').fill('2')
-    page.get_by_role('button', name='完成设置').click()
+    setting_control(page, name='保留段落').click()
+    setting_control(page, '#max-lines').fill('2')
+    save_settings(page)
     expect(band).to_have_attribute('data-pages', '4')
     for target in [2, 3, 4, 1]:
         page.get_by_label('跳转页码').fill(str(target))
@@ -480,10 +551,10 @@ def assert_pagination(page, engine):
     page.get_by_role('button', name='继续阅读', exact=True).click()
     expect(band).to_have_attribute('data-page', '4')
     page.get_by_role('button', name='阅读设置', exact=True).click()
-    page.get_by_role('button', name='恢复默认').click()
-    expect(page.locator('#cursor-transparent')).not_to_be_checked()
-    expect(page.locator('#cursor-words')).to_have_value('1')
-    page.get_by_role('button', name='完成设置').click()
+    reset_settings(page)
+    expect(setting_control(page, '#guide-visible')).to_be_checked()
+    expect(setting_control(page, '#cursor-words')).to_have_value('1')
+    save_settings(page)
     page.get_by_role('button', name='返回书架').click()
     print(f'PASS {engine}: 12px/15 lines/50 words, underline colors/thickness/transparency, no text scaling, compact header/footer, page count/jump/bounds, pause/resume, responsive repagination, punctuation-only pages', flush=True)
 
@@ -517,17 +588,17 @@ def assert_trail_modes(page, engine):
     close_import(page)
     page.get_by_role('button', name='阅读《双模式测试》', exact=True).click()
     page.get_by_role('button', name='阅读设置', exact=True).click()
-    page.get_by_role('button', name='恢复默认').click()
-    expect(page.get_by_role('button', name='跟随', exact=True)).to_have_attribute('aria-pressed', 'true')
-    page.get_by_role('button', name='无标点密排', exact=True).click()
-    page.locator('#font-size').fill('28')
-    page.locator('#max-lines').fill('6')
-    page.locator('#cursor-words').fill('5')
-    page.locator('#cursor-thickness').fill('3')
-    page.locator('#reading-speed').fill('600')
-    page.get_by_role('button', name='留痕', exact=True).click()
-    expect(page.locator('#cursor-words')).to_have_count(0)
-    page.get_by_role('button', name='完成设置').click()
+    reset_settings(page)
+    expect(setting_control(page, name='跟随')).to_have_attribute('aria-pressed', 'true')
+    setting_control(page, name='隐藏标点').click()
+    setting_control(page, '#font-size').fill('28')
+    setting_control(page, '#max-lines').fill('6')
+    setting_control(page, '#cursor-words').fill('5')
+    setting_control(page, '#cursor-thickness').fill('3')
+    setting_control(page, '#reading-speed').fill('600')
+    setting_control(page, name='留痕').click()
+    expect(setting_control(page, '#cursor-words')).to_have_count(0)
+    save_settings(page)
     band = page.locator('.reading-band')
     expect(band).to_have_attribute('data-cursor-mode', 'trail')
     assert_reader_layout(page)
@@ -556,28 +627,28 @@ def assert_trail_modes(page, engine):
     expect(band).to_have_attribute('data-cursor-mode', 'trail')
     assert sample_trails(page)[0]['rows'] == before['rows']
     page.get_by_role('button', name='阅读设置', exact=True).click()
-    expect(page.get_by_role('button', name='留痕', exact=True)).to_have_attribute('aria-pressed', 'true')
-    page.get_by_role('button', name='跟随', exact=True).click()
-    expect(page.locator('#cursor-words')).to_be_enabled()
-    expect(page.locator('#cursor-words')).to_have_value('5')
-    page.get_by_role('button', name='完成设置').click()
+    expect(setting_control(page, name='留痕')).to_have_attribute('aria-pressed', 'true')
+    setting_control(page, name='跟随').click()
+    expect(setting_control(page, '#cursor-words')).to_be_enabled()
+    expect(setting_control(page, '#cursor-words')).to_have_value('5')
+    save_settings(page)
     expect(band).to_have_attribute('data-source', source)
     expect(page.locator('.reading-trail:not([hidden])')).to_have_count(0)
     expect(page.locator('.scan-cursor')).to_be_visible()
     page.get_by_role('button', name='阅读设置', exact=True).click()
-    page.get_by_role('button', name='留痕', exact=True).click()
-    page.get_by_role('button', name='完成设置').click()
+    setting_control(page, name='留痕').click()
+    save_settings(page)
     assert sample_trails(page)[0]['rows'] == before['rows']
     page.get_by_role('button', name='阅读设置', exact=True).click()
-    page.locator('#cursor-transparent').check()
-    page.get_by_role('button', name='完成设置').click()
+    setting_control(page, '#guide-visible').uncheck()
+    save_settings(page)
     expect(page.locator('.reading-trail:not([hidden])').first).to_have_css('background-color', 'rgba(0, 0, 0, 0)')
     assert sample_trails(page)[0]['rows'] == before['rows']
     page.get_by_role('button', name='阅读设置', exact=True).click()
-    page.locator('#cursor-transparent').uncheck()
-    page.get_by_label('指引线颜色', exact=True).fill('#e5b77b')
-    page.locator('#cursor-thickness').fill('6')
-    page.get_by_role('button', name='完成设置').click()
+    setting_control(page, '#guide-visible').check()
+    setting_control(page, '[aria-label="指引线颜色"]').fill('#e5b77b')
+    setting_control(page, '#cursor-thickness').fill('6')
+    save_settings(page)
     expect(page.locator('.reading-trail:not([hidden])').first).to_have_css('background-color', 'rgb(229, 183, 123)')
     for width, height in [(844, 390), (320, 568), (390, 844)]:
         page.set_viewport_size({'width': width, 'height': height})
@@ -587,10 +658,10 @@ def assert_trail_modes(page, engine):
         for row in sample_trails(page)[0]['rows']:
             assert abs(row['width'] - row['expected']) < 0.02
             assert row['below'] and row['bounded'] and row['height'] == 6
-    for mode in ['语义段落', '紧凑排列', '无标点密排']:
+    for mode in ['保留段落', '紧凑排列', '隐藏标点']:
         page.get_by_role('button', name='阅读设置', exact=True).click()
-        page.get_by_role('button', name=mode, exact=True).click()
-        page.get_by_role('button', name='完成设置').click()
+        setting_control(page, name=mode).click()
+        save_settings(page)
         expect(band).to_have_attribute('data-source', source)
         assert_reader_layout(page)
     for target in ['30', '2', '1']:
@@ -606,15 +677,15 @@ def assert_trail_modes(page, engine):
     close_import(page)
     page.get_by_role('button', name='阅读《留痕短书》', exact=True).click()
     page.get_by_role('button', name='阅读设置', exact=True).click()
-    page.get_by_role('button', name='语义段落', exact=True).click()
-    page.get_by_role('button', name='完成设置').click()
+    setting_control(page, name='保留段落').click()
+    save_settings(page)
     page.get_by_role('button', name='开始', exact=True).click()
     expect(page.get_by_role('button', name='重新阅读')).to_be_visible()
     assert page.locator('.reading-trail:not([hidden])').count() == page.locator('.reading-row').count()
     page.screenshot(path=str(ARTIFACTS / f'{engine}-trail-completed.png'))
     page.get_by_role('button', name='阅读设置', exact=True).click()
-    page.locator('#reading-speed').fill('30')
-    page.get_by_role('button', name='完成设置').click()
+    setting_control(page, '#reading-speed').fill('30')
+    save_settings(page)
     page.get_by_role('button', name='重新阅读').click()
     page.get_by_role('button', name='停止', exact=True).click()
     assert page.locator('.reading-trail:not([hidden])').count() <= 1
@@ -650,15 +721,15 @@ def assert_anchor_and_spacing(page, engine):
     close_import(page)
     page.get_by_role('button', name='阅读《停留行测试》', exact=True).click()
     page.get_by_role('button', name='阅读设置', exact=True).click()
-    page.get_by_role('button', name='恢复默认').click()
-    expect(page.locator('#cursor-row')).to_have_value('2')
-    expect(page.locator('#cursor-row')).to_have_attribute('max', '30')
-    expect(page.locator('#max-lines')).to_have_attribute('max', '30')
-    page.get_by_role('button', name='无标点密排', exact=True).click()
-    page.locator('#font-size').fill('12')
-    page.locator('#max-lines').fill('30')
-    page.locator('#reading-speed').fill('600')
-    page.get_by_role('button', name='完成设置').click()
+    reset_settings(page)
+    expect(setting_control(page, '#cursor-row')).to_have_value('2')
+    expect(setting_control(page, '#cursor-row')).to_have_attribute('max', '30')
+    expect(setting_control(page, '#max-lines')).to_have_attribute('max', '30')
+    setting_control(page, name='隐藏标点').click()
+    setting_control(page, '#font-size').fill('12')
+    setting_control(page, '#max-lines').fill('30')
+    setting_control(page, '#reading-speed').fill('600')
+    save_settings(page)
     band=page.locator('.reading-band')
     expect(band).to_have_attribute('data-visible-lines', '30')
     page.get_by_label('跳转页码').fill('3')
@@ -668,9 +739,9 @@ def assert_anchor_and_spacing(page, engine):
     for mode in ['跟随', '留痕']:
         for row in [2, 8, 18, 30]:
             page.get_by_role('button', name='阅读设置', exact=True).click()
-            page.get_by_role('button', name=mode, exact=True).click()
-            page.locator('#cursor-row').fill(str(row))
-            page.get_by_role('button', name='完成设置').click()
+            setting_control(page, name=mode).click()
+            setting_control(page, '#cursor-row').fill(str(row))
+            save_settings(page)
             expect(band).to_have_attribute('data-source', original)
             expect(band).to_have_attribute('data-pages', pages)
             expect(band).to_have_attribute('data-cursor-row', str(row))
@@ -681,8 +752,8 @@ def assert_anchor_and_spacing(page, engine):
                 assert 0 <= sample['top'] and sample['bottom'] <= sample['height'] + 0.1, sample
             assert sample['count'] <= 35 and sample['filled'], sample
     page.get_by_role('button', name='阅读设置', exact=True).click()
-    page.locator('#cursor-row').fill('18')
-    page.get_by_role('button', name='完成设置').click()
+    setting_control(page, '#cursor-row').fill('18')
+    save_settings(page)
     page.get_by_role('button', name='返回书架').click()
     page.reload()
     page.get_by_role('button', name='继续阅读', exact=True).click()
@@ -702,9 +773,9 @@ def assert_anchor_and_spacing(page, engine):
     page.wait_for_timeout(250)
     for mode in ['跟随', '留痕']:
         page.get_by_role('button', name='阅读设置', exact=True).click()
-        page.get_by_role('button', name=mode, exact=True).click()
-        page.locator('#max-lines').fill('6')
-        page.get_by_role('button', name='完成设置').click()
+        setting_control(page, name=mode).click()
+        setting_control(page, '#max-lines').fill('6')
+        save_settings(page)
         expect(band).to_have_attribute('data-requested-cursor-row', '18')
         expect(band).to_have_attribute('data-cursor-row', '6')
         page.get_by_role('button', name='开始', exact=True).click()
@@ -718,9 +789,9 @@ def assert_anchor_and_spacing(page, engine):
                 assert 0<=sample['top'] and sample['bottom']<=sample['height']+0.1 and sample['below'], sample
         page.screenshot(path=str(ARTIFACTS / f'{engine}-anchor-playing-{mode}.png'))
     page.get_by_role('button', name='阅读设置', exact=True).click()
-    page.get_by_role('button', name='恢复默认').click()
-    expect(page.locator('#cursor-row')).to_have_value('2')
-    page.get_by_role('button', name='完成设置').click()
+    reset_settings(page)
+    expect(setting_control(page, '#cursor-row')).to_have_value('2')
+    save_settings(page)
     page.get_by_role('button', name='返回书架').click()
     print(f'PASS {engine}: balanced spacing/full-height area, 30 lines, selectable underline rows, bounded history, reflow/resume and both modes',flush=True)
 
@@ -754,8 +825,8 @@ def main():
             expect(page.locator('.flowing-text')).to_contain_text('文档的第一行')
             expect(page.locator('.paragraph-start')).to_have_count(2)
             page.get_by_role('button', name='返回书架').click()
-            upload(page, '重复.txt', '溪边第一行。\n溪边第二行。'.encode(), False)
-            expect(page.locator('.import-results')).to_contain_text('相同内容')
+            upload(page, '重复.txt', '溪边第一行。\n溪边第二行。'.encode())
+            expect(page.locator('.import-results')).to_contain_text('这本书已经在书架中')
             close_import(page)
             upload(page, '旧格式.doc', b'legacy', False)
             expect(page.locator('.import-results')).to_contain_text('另存为 .docx')

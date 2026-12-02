@@ -179,7 +179,7 @@ export function pageTarget(layout: ReadingLayout, visibleLines: number, page: nu
 
 export function readingMetrics(width: number, height: number, settings: Settings, requestedScale = 1) {
   const maxScale = Number.isFinite(requestedScale) ? Math.max(1, Math.min(2, requestedScale)) : 1;
-  const lineFactor = 1.65;
+  const lineFactor = settings.density === 'relaxed' ? 2.2 : settings.density === 'balanced' ? 1.85 : 1.65;
   const cellFactor = 1.12;
   const underlineSpace = 2 * (MAX_CURSOR_THICKNESS + 3);
   const halfHeight = Math.floor(height / 2);
@@ -187,7 +187,8 @@ export function readingMetrics(width: number, height: number, settings: Settings
   const maxFontSize = fontSize * maxScale;
   const cellWidth = Math.ceil(fontSize * cellFactor);
   const minimumLineHeight = Math.ceil(Math.max(maxFontSize * lineFactor, maxFontSize + underlineSpace));
-  const visibleLines = Math.max(2, Math.min(settings.maxLines, Math.floor(height / minimumLineHeight)));
+  const limit = !settings.density || settings.density === 'legacy' ? settings.maxLines : 30;
+  const visibleLines = Math.max(2, Math.min(limit, Math.floor(height / minimumLineHeight)));
   const lineHeight = Math.max(minimumLineHeight, height / visibleLines);
   const underlineOffset = (lineHeight + maxFontSize) / 2 + 2;
   const cursorRow = Math.min(settings.cursorRow, visibleLines);

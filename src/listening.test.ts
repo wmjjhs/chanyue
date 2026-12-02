@@ -136,6 +136,44 @@ describe('系统听书按句控制器', () => {
     c.step(-1); await flush(); expect(c.getSnapshot()).toMatchObject({ source: 2, completed: false });
     const run = c.start(); await flush(); expect(calls[0]).toMatchObject({ text: '乙。', rate: 0.75 }); calls[0].done.resolve(); await run;
   });
+  it('独立倍速不中断发声、不改变source完成状态或定位编号，下一句生效', async () => {
+    const { controller: c, calls, driver, save } = setup();
+    const run = c.start(); await flush(); calls[0].started();
+    const before = c.getSnapshot(), stops = vi.mocked(driver.stop).mock.calls.length;
+    await c.setRate(1.5);
+    expect(c.getSnapshot()).toMatchObject({ source: before.source, completed: before.completed, seekId: before.seekId, active: true, speaking: true, rate: 1.5 });
+    expect(driver.stop).toHaveBeenCalledTimes(stops); expect(calls[0].rate).toBe(1);
+    expect(save).toHaveBeenLastCalledWith({ source: 0, completed: false, rate: 1.5 });
+    calls[0].done.resolve(); await flush(); expect(calls[1].rate).toBe(1.5);
+    c.pause(); calls[1].done.resolve(); await run;
+    const completed = new SentenceListening('甲。', driver, { source: 2, completed: true, rate: 1 }, save);
+    await completed.setRate(0.5);
+    expect(completed.getSnapshot()).toMatchObject({ source: 2, completed: true, seekId: 0, rate: 0.5 });
+  });
+  it('长句分片中改速也等到下一完整句，当前发声速率单独记录', async () => {
+    const { controller: c, calls } = setup('甲'.repeat(1200) + '。乙。'); const run = c.start(); await flush();
+    calls[0].started(); await c.setRate(1.5); calls[0].done.resolve(); await flush();
+    expect(calls[1].rate).toBe(1); calls[1].started(); expect(c.getSnapshot()).toMatchObject({ rate: 1.5, spokenRate: 1 });
+    calls[1].done.resolve(); await flush(); expect(calls[2].rate).toBe(1.5);
+    c.pause(); calls[2].done.resolve(); await run;
+  });
+  it('倍速拒绝非法输入，保存失败保留原速与播放状态', async () => {
+    const { controller: c, save } = setup();
+    for (const rate of [NaN, Infinity, 0.49, 2.01]) await expect(c.setRate(rate)).rejects.toThrow('0.5–2');
+    expect(save).not.toHaveBeenCalled();
+    save.mockRejectedValueOnce(new Error('disk full'));
+    await expect(c.setRate(1.5)).rejects.toThrow('尚未保存');
+    expect(c.getSnapshot()).toMatchObject({ source: 0, rate: 1, seekId: 0, active: false });
+  });
+  it('倍速与句界保存交叠时不会将位置写回上一句', async () => {
+    const { controller: c, calls, save } = setup(); const run = c.start(); await flush();
+    const pending = deferred(); save.mockImplementationOnce(() => pending.promise);
+    calls[0].done.resolve(); await flush();
+    const rate = c.setRate(1.25); pending.resolve(); await rate; await flush();
+    expect(save).toHaveBeenLastCalledWith({ source: 4, completed: false, rate: 1.25 });
+    expect(c.getSnapshot()).toMatchObject({ source: 4, rate: 1.25 });
+    c.pause(); calls[1].done.resolve(); await run;
+  });
   it('听书状态严格校验，备份往返并参与恢复去重', () => {
     const listening = { source: 4, completed: false, rate: 1.25 };
     const book = { ...sampleBooks[0], listening, readingPreference: preferencesFor(defaultSettings, 'listening') };

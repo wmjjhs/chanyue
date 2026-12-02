@@ -54,6 +54,17 @@ describe('按源锚点逐句阅读和小段遮字', () => {
     expect(maskSentence('Value 3.14. Next?! Last.', 'cue')).toBe('Va＿＿＿ ＿.＿＿. Ne＿＿?! La＿＿.');
     expect(maskSentence('甲，乙 丙：丁戊。', 'cue')).toBe('甲，乙 ＿：＿＿。');
   });
+  it('逐字或逐句临时揭示不拆组合字素、不泄漏后面句子', () => {
+    const text = '甲🌱乙。丙丁戊。', pattern = { visible: 1, hidden: 1 };
+    expect(maskSentence(text, 'hidden', pattern, { characters: 1 })).toBe('甲＿＿。＿＿＿。');
+    expect(maskSentence(text, 'hidden', pattern, { characters: 2 })).toBe('甲🌱＿。＿＿＿。');
+    expect(maskSentence(text, 'hidden', pattern, { sentences: 1 })).toBe('甲🌱乙。＿＿＿。');
+    expect(maskSentence(text, 'hidden', pattern, { sentences: 1, characters: 1 })).toBe('甲🌱乙。丙＿＿。');
+    expect(maskSentence(text, 'hidden', pattern, { sentences: 99 })).toBe(text);
+    expect(maskSentence('a\u0301👨‍👩‍👧乙', 'hidden', pattern, { characters: 2 })).toBe('a\u0301👨‍👩‍👧＿');
+    expect(maskSentence(text, 'partial', pattern, { characters: 1 })).toBe('甲🌱乙。＿丁＿。');
+    expect(maskSentence(text, 'hidden', pattern)).toBe('＿＿＿。＿＿＿。');
+  });
   it('分句重置只影响句首模式，其他模式跨句连续计数不变', () => {
     const text = '甲乙丙。丁戊己。';
     expect(maskSentence(text, 'full')).toBe(text);

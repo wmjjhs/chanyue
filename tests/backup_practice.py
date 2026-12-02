@@ -4,7 +4,7 @@ import json
 import sys
 from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
-from e2e import upload, close_import, assert_reader_layout
+from e2e import upload, close_import, assert_reader_layout, setting_control, save_settings
 from reading_tools import tools_docx, open_tools, source, saved_notes
 from typography import library
 
@@ -37,8 +37,8 @@ def run(context, label, url):
     upload(page, '逐句练习.txt', text.encode()); close_import(page)
     page.get_by_role('button', name='阅读《逐句练习》', exact=True).click()
     page.get_by_role('button', name='阅读设置', exact=True).click()
-    page.get_by_label('按句推进，句末暂停').check()
-    page.get_by_role('button', name='完成设置', exact=True).click()
+    setting_control(page, '#sentence-mode').check()
+    save_settings(page)
     expect(page.get_by_role('button', name='回退一句', exact=True)).to_be_disabled()
     page.get_by_role('button', name='开始本句', exact=True).click()
     expect(page.get_by_role('button', name='开始本句', exact=True)).to_be_visible(timeout=10000)
@@ -50,14 +50,15 @@ def run(context, label, url):
     page.get_by_role('button', name='回退一句', exact=True).click(); assert abs(source(page)-4) < .001
     page.get_by_role('button', name='前进一句', exact=True).click(); assert abs(source(page)-11) < .001
     original = source(page)
-    open_tools(page)
-    page.get_by_role('button', name='从当前位置练习小段背诵', exact=True).click()
+    page.locator('.reader-mode-entry').click()
+    page.get_by_role('dialog', name='阅读方式', exact=True).locator('.reader-mode-options').get_by_role('button', name='背诵', exact=True).click()
     expect(page.get_by_role('dialog', name='小段背诵')).to_be_visible()
+    page.locator('.practice-range-settings summary').click()
     page.get_by_label('练习分段').select_option('sentence')
-    expect(page.get_by_role('button', name='结束练习，回到原处')).to_be_enabled()
+    expect(page.get_by_role('button', name='收起练习，下次继续')).to_be_enabled()
     for _ in range(2):
         page.get_by_role('button', name='下一段', exact=True).click()
-        expect(page.get_by_role('button', name='结束练习，回到原处')).to_be_enabled()
+        expect(page.get_by_role('button', name='收起练习，下次继续')).to_be_enabled()
     expect(page.locator('.practice-text')).to_contain_text('第三句！')
     page.get_by_role('button', name='全遮', exact=True).click()
     assert '第三句' not in page.locator('.practice-text').inner_text()
@@ -73,9 +74,9 @@ def run(context, label, url):
     for width, height in [(320,568),(844,390),(1440,900)]:
         page.set_viewport_size({'width':width,'height':height})
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-        page.get_by_role('button', name='结束练习，回到原处').scroll_into_view_if_needed()
-        expect(page.get_by_role('button', name='结束练习，回到原处')).to_be_in_viewport()
-    page.get_by_role('button', name='结束练习，回到原处').click(); assert source(page) == original
+        page.get_by_role('button', name='收起练习，下次继续').scroll_into_view_if_needed()
+        expect(page.get_by_role('button', name='收起练习，下次继续')).to_be_in_viewport()
+    page.get_by_role('button', name='收起练习，下次继续').click(); assert source(page) == original
     page.set_viewport_size({'width':390,'height':844})
     page.wait_for_function('(()=>{const e=document.querySelector(".reading-band"),d=e.dataset;return Math.abs(Number(d.lineHeight)*Number(d.visibleLines)-e.getBoundingClientRect().height)<1;})()')
     assert_reader_layout(page)
@@ -90,6 +91,8 @@ def run(context, label, url):
     page.get_by_role('button', name='阅读《备份格式》', exact=True).click()
     open_tools(page, '书签·摘录')
     page.get_by_role('button', name='记住当前位置', exact=True).click()
+    expect(page.locator('.tools-note')).to_have_count(1)
+    page.get_by_role('button', name='编辑', exact=True).click()
     page.locator('#reading-note').fill('备份备注 <script>不能执行</script>')
     page.get_by_role('button', name='保存到本书', exact=True).click(); expect(page.locator('.tools-note')).to_have_count(1)
     page.get_by_role('button', name='关闭弹窗').click(); page.get_by_role('button', name='返回书架').click()
@@ -130,7 +133,7 @@ def run(context, label, url):
     page.reload(); page.wait_for_load_state('networkidle')
     open_backup(page); restored = export(page)
     assert len(restored['books']) == len(before)+2
-    assert next(item for item in restored['books'] if item['book']['title']=='事务失败不留下半本书')['book']['character'] == 5.25
+    assert next(item for item in restored['books'] if item['book']['title'].startswith('事务失败不留下半本书'))['book']['character'] == 5.25
     assert not errors, errors
     print('PASS',label,'sentence stop/back/end, recitation masking/reveal/no progress changes, real backup download, full data, duplicate/conflicting restore, malformed backup rejection, IDB rollback/retry/reload',flush=True)
     page.close()

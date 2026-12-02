@@ -27,6 +27,36 @@ type SpeechPlugin = {
 const plugin = registerPlugin<SpeechPlugin>('SystemSpeech');
 let sequence = 0;
 const VOICE_ID = /^[\p{L}\p{N}._\- ]{1,120}$/u;
+export const SPEECH_START_TIMEOUT = 12_000;
+export type SpeechErrorCode = 'web-unavailable' | 'missing-voice' | 'plugin-unavailable' | 'start-timeout' | 'interrupted';
+export class SpeechError extends Error {
+  constructor(public readonly code: SpeechErrorCode, message: string) { super(message); this.name = 'SpeechError'; }
+}
+function speechFailure(error: unknown): SpeechError {
+  if (error instanceof SpeechError) return error;
+  const message = error instanceof Error ? error.message : '';
+  if (/not implemented|unavailable|未实现|插件/i.test(message)) return new SpeechError('plugin-unavailable', '设备离线语音入口暂不可用，请重试或检查安装版是否完整。');
+  return new SpeechError('interrupted', message ? `语音中断：${message}。请重试当前句。` : '语音中断，请重试当前句。');
+}
+async function prepareSpeech(): Promise<Partial<SpeechAvailability> | undefined> {
+  if (!Capacitor.isNativePlatform()) throw new SpeechError('web-unavailable', '网页版不能使用设备离线语音。请使用 Android 或 iPhone 安装版，阅读与背诵仍可使用。');
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([plugin.prepare(), new Promise<never>((_, reject) => {
+      timeout = setTimeout(() => {
+        void plugin.stop().catch(() => {});
+        reject(new SpeechError('start-timeout', '语音准备超过 12 秒，已停止。请重试或检查离线中文语音。'));
+      }, SPEECH_START_TIMEOUT);
+    })]);
+  } catch (error) { throw speechFailure(error); }
+  finally { clearTimeout(timeout); }
+}
+/** 只检查离线能力，不启动发声，也不修改本书模式/进度。 */
+export async function preflightSpeech(): Promise<SpeechAvailability> {
+  const result = await prepareSpeech();
+  if (result?.available !== true && result?.neural !== true) throw new SpeechError('missing-voice', '没有可用的离线中文语音。请在系统文字转语音设置中安装中文语音后重试；也可以继续阅读。');
+  return { available: result?.available === true, neural: result?.neural === true, voices: safeVoices(result?.voices) };
+}
 
 function safeVoices(value: unknown): SpeechVoice[] {
   if (!Array.isArray(value)) return [];
@@ -60,17 +90,17 @@ export async function speechVoices(): Promise<SpeechAvailability> {
 // getOptions 在每次朗读时读取最新设置，切换音色或读音规则无需重建控制器。
 export function createSystemSpeech(getOptions: () => SpeechOptions = () => defaultSpeechOptions): SpeechDriver {
   let generation = 0;
-  let neuralAvailable = false;
+  let neuralAvailable = false, systemAvailable = true;
+  const cancelPending = new Set<() => void>();
   return {
     async prepare() {
-      if (!Capacitor.isNativePlatform()) throw new Error('听书需要使用 Android 或 iPhone 安装版。');
-      const result = await plugin.prepare();
-      neuralAvailable = result?.neural === true;
-      if (result?.available !== true && !neuralAvailable) throw new Error('没有可用的离线中文语音。请在手机系统文字转语音设置中安装中文语音后重试。');
+      const result = await preflightSpeech();
+      neuralAvailable = result.neural; systemAvailable = result.available;
     },
     async speak(text, rate, started, next: string | string[] = []) {
+      if (!Number.isFinite(rate) || rate < 0.5 || rate > 2) throw new Error('听书倍速须为 0.5–2 倍。');
       const options = getOptions();
-      const engine = options.engine === 'neural' && neuralAvailable ? 'neural' : 'system';
+      const engine = (options.engine === 'neural' || !systemAvailable) && neuralAvailable ? 'neural' : 'system';
       const rules = validatePronunciationRules(options.rules);
       const spoken = applyPronunciation(text, rules);
       const upcoming = typeof next === 'string' ? (next ? [next] : []) : next;
@@ -80,25 +110,46 @@ export function createSystemSpeech(getOptions: () => SpeechOptions = () => defau
         : [];
       const spokenNext = queue[0] ?? '';
       const id = `speech-${Date.now()}-${++sequence}`, token = generation;
-      const handle = await plugin.addListener('speechStarted', event => {
-        if (event.id !== id || token !== generation) return;
+      let startTimeout: ReturnType<typeof setTimeout> | undefined, timeout: ReturnType<typeof setTimeout> | undefined;
+      let handle: PluginListenerHandle | undefined, finished = false;
+      let cancel!: () => void;
+      const cancelled = new Promise<never>((_, reject) => { cancel = () => { clearTimeout(startTimeout); clearTimeout(timeout); reject(new SpeechError('interrupted', '听书已暂停。')); }; });
+      cancelPending.add(cancel);
+      const startedInTime = new Promise<never>((_, reject) => {
+        startTimeout = setTimeout(() => {
+          generation++;
+          void plugin.stop().catch(() => {});
+          reject(new SpeechError('start-timeout', '语音超过 12 秒仍未发声，已停止。请重试当前句或改用其他离线语音。'));
+        }, SPEECH_START_TIMEOUT);
+      });
+      const register = plugin.addListener('speechStarted', event => {
+        if (finished || event.id !== id || token !== generation) return;
+        clearTimeout(startTimeout);
         const seconds = event.duration;
         started(typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0 && seconds <= 600 ? seconds : undefined);
+      }).then(value => {
+        if (finished) { void value.remove().catch(() => {}); return; }
+        handle = value;
       });
-      let timeout: ReturnType<typeof setTimeout> | undefined;
       try {
+        await Promise.race([register, startedInTime, cancelled]);
         if (token !== generation) throw new Error('听书已暂停。');
         await Promise.race([
           plugin.speak({ text: spoken, next: spokenNext, queue, rate, id, engine, voice: options.voice }),
+          startedInTime, cancelled,
           new Promise<never>((_, reject) => {
-            timeout = setTimeout(() => reject(new Error('语音合成超时，请重试或改用系统语音。')), 15 * 60 * 1000);
+            timeout = setTimeout(() => {
+              generation++; void plugin.stop().catch(() => {});
+              reject(new SpeechError('interrupted', '朗读响应超时，已停止，请重试当前句。'));
+            }, 15 * 60 * 1000);
           }),
         ]);
-      } finally {
-        clearTimeout(timeout);
-        await handle.remove().catch(() => {});
+      } catch (error) { throw speechFailure(error); }
+      finally {
+        finished = true; cancelPending.delete(cancel); clearTimeout(startTimeout); clearTimeout(timeout);
+        await handle?.remove().catch(() => {});
       }
     },
-    async stop() { generation++; if (Capacitor.isNativePlatform()) await plugin.stop(); },
+    async stop() { generation++; for (const cancel of cancelPending) cancel(); if (Capacitor.isNativePlatform()) await plugin.stop(); },
   };
 }
