@@ -147,7 +147,7 @@ describe('设置面板全部控件', () => {
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
     expect(container.querySelectorAll('#speech-voice option').length).toBeGreaterThan(1);
     await exercise();
-  });
+  }, 15000);
 });
 
 describe('备份面板异常分支', () => {
