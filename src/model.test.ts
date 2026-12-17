@@ -27,6 +27,15 @@ describe('阅读设置与进度', () => {
       .toEqual({ ...defaultSettings, speed: MAX_READING_SPEED });
     expect(validateSettings(null)).toEqual(defaultSettings);
   });
+  it('低运动设置默认温和且拒绝非法值，不影响既有阅读参数', () => {
+    expect(validateSettings(null)).toMatchObject({ peripheralFade: true, motionMode: 'paged', restReminder: false });
+    expect(validateSettings({ version: 2, motionMode: 'continuous', peripheralFade: false, restReminder: true }))
+      .toMatchObject({ motionMode: 'continuous', peripheralFade: false, restReminder: true });
+    expect(validateSettings({ motionMode: 'invalid', peripheralFade: 'yes', restReminder: 1 }))
+      .toMatchObject({ motionMode: 'paged', peripheralFade: true, restReminder: false });
+    const old = validateSettings({ version: 2, fontSize: 28, speed: 240, cursorWords: 1, maxLines: 6 });
+    expect(old).toMatchObject({ fontSize: 28, speed: 240, cursorWords: 1, maxLines: 6 });
+  });
   it('密度预设不缩小字号，旧配置仍沿用原行数，常亮需主动开启', () => {
     const legacy = validateSettings({ version: 2, fontSize: 28, maxLines: 6 });
     expect(legacy.density).toBe('legacy'); expect(legacy.keepAwake).toBe(false);

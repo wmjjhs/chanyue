@@ -60,6 +60,9 @@ export type Settings = {
   speechEngine: 'system' | 'neural';
   speechVoice: string;
   speechRules: string;
+  peripheralFade: boolean;
+  motionMode: 'continuous' | 'paged';
+  restReminder: boolean;
 };
 
 export const fonts = {
@@ -82,6 +85,7 @@ export const defaultSettings: Settings = {
   trailFade: true, trailCurrent: 100, trailRecent: 65, trailMinimum: 25, trailFadeLines: 5, trailFadeDuration: 0.4,
   ambientEnabled: false, ambientSound: 'rain', ambientVolume: 20, ambientContinuePaused: true,
   speechEngine: 'system', speechVoice: '', speechRules: '',
+  peripheralFade: true, motionMode: 'paged', restReminder: false,
 };
 
 export const themes = [
@@ -130,6 +134,9 @@ export function validateSettings(value: unknown): Settings {
     speechEngine: v.speechEngine === 'neural' ? 'neural' : 'system',
     speechVoice: typeof v.speechVoice === 'string' && /^[\p{L}\p{N}._\- ]{0,120}$/u.test(v.speechVoice) ? v.speechVoice : '',
     speechRules: typeof v.speechRules === 'string' && v.speechRules.length <= 4000 ? v.speechRules : '',
+    peripheralFade: boolean(v.peripheralFade, defaultSettings.peripheralFade),
+    motionMode: v.motionMode === 'paged' || v.motionMode === 'continuous' ? v.motionMode : defaultSettings.motionMode,
+    restReminder: boolean(v.restReminder, defaultSettings.restReminder),
   };
 }
 

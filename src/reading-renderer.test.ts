@@ -69,6 +69,28 @@ describe('阅读渲染器', () => {
     renderer.dispose();
   });
 
+  it('定页模式页内正文完全静止，只有指引线移动，跨页才整体换页', () => {
+    const lines = Array.from({ length: 12 }, (_, i) => `第${i}行文字内容，用来铺满多行。`);
+    const continuous = setup(lines, { motionMode: 'continuous' });
+    const clock = (fraction: number) => continuous.motion.total * fraction;
+    continuous.renderer.paint(motionFrame(continuous.motion, 0));
+    const movingStart = continuous.container.style.transform;
+    continuous.renderer.paint(motionFrame(continuous.motion, clock(0.1)));
+    expect(continuous.container.style.transform).not.toBe(movingStart);
+    continuous.renderer.dispose();
+
+    const paged = setup(lines, { motionMode: 'paged' });
+    paged.renderer.paint(motionFrame(paged.motion, 0));
+    const stillStart = paged.container.style.transform;
+    const cursorStart = paged.cursor.style.transform;
+    paged.renderer.paint(motionFrame(paged.motion, clock(0.08)));
+    expect(paged.container.style.transform).toBe(stillStart);
+    expect(paged.cursor.style.transform).not.toBe(cursorStart);
+    paged.renderer.paint(motionFrame(paged.motion, clock(0.6)));
+    expect(paged.container.style.transform).not.toBe(stillStart);
+    paged.renderer.dispose();
+  });
+
   it('带粗体与源字体的正文同时渲染指针与留痕', () => {
     const lines = ['春风又绿江南岸，明月何时照我还。'];
     const documentModel = createDocument(lines, [{ start: 0, end: 4, scale: 1.5, bold: true, font: 'KaiTi' }]);

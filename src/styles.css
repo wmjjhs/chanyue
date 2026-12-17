@@ -319,6 +319,7 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
 .reader-v2 .reader-book-name strong { display: block; max-width: 100%; font-size: 15px; letter-spacing: .8px; }
 .reading-workspace { flex: 1; min-height: 0; width: min(100% - 24px, 1080px); margin: 4px auto; display: flex; align-items: flex-start; justify-content: center; overflow: hidden; }
 .reader-v2 .multiline-band { position: relative; min-height: 0; max-width: 100%; border-radius: 10px; white-space: normal; line-height: 1; mask-image: none; -webkit-mask-image: none; border: 0; box-shadow: none; }
+.reader-v2 .multiline-band[data-peripheral-fade="true"] { mask-image: linear-gradient(to bottom, transparent 0%, #000 13%, #000 87%, transparent 100%); -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 13%, #000 87%, transparent 100%); }
 .reading-grid { position: relative; height: 100%; margin: 0 auto; }
 .reader-v2 .multiline-text { position: absolute; inset: 0; width: 100%; white-space: normal; letter-spacing: 0; will-change: transform; transform: translate3d(0, 0, 0); z-index: 2; }
 .reading-row { position: absolute; top: 0; left: 0; width: 100%; contain: layout style; }

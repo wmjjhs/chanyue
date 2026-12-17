@@ -91,7 +91,7 @@ const GROUP_FIELDS: Record<SettingGroup, readonly (keyof Settings)[]> = {
   typography: ['font', 'fontSize'], colors: ['textColor', 'lineColor', 'pageColor'],
   layout: ['layoutMode', 'density', 'maxLines'],
   guide: ['cursorMode', 'trailFade', 'cursorTransparent', 'cursorColor', 'cursorThickness', 'cursorWords', 'trailCurrent', 'trailRecent', 'trailMinimum', 'trailFadeLines', 'trailFadeDuration'],
-  rhythm: ['speed', 'sentenceMode', 'cursorRow', 'keepAwake'],
+  rhythm: ['speed', 'sentenceMode', 'cursorRow', 'keepAwake', 'peripheralFade', 'motionMode', 'restReminder'],
   ambient: ['ambientEnabled', 'ambientSound', 'ambientVolume', 'ambientContinuePaused'],
   speech: ['speechEngine', 'speechVoice', 'speechRules'],
 };
@@ -362,6 +362,14 @@ export function SettingsPanel({ settings: initialSettings, onChange, onClose, bo
       <p className="field-note">{readingMode === 'reciting' ? '当前为念诵方式，句末暂停暂不生效；原来的偏好已保留，返回阅读后恢复。' : '开启后只读当前句，句末等你继续；前后按钮改为前一句、后一句。分句依据原文标点与换行。'}</p>
       <label className="transparent-setting"><input id="keep-awake" type="checkbox" checked={settings.keepAwake} onChange={event => set('keepAwake', event.target.checked)} />阅读时保持屏幕常亮</label>
       <p className="field-note">默认关闭；设备支持时仅前台阅读保持常亮，离开阅读或进入后台释放。</p>
+      <details className="settings-advanced"><summary>低运动 · 减少久读不适</summary>
+        <label className="transparent-setting"><input id="peripheral-fade" type="checkbox" checked={settings.peripheralFade} onChange={event => set('peripheralFade', event.target.checked)} />上下边缘渐隐</label>
+        <p className="field-note">视野边缘的文字淡淡隐去，减少周边视野接收到的移动信号；中间文字保持清晰，不改变阅读速度或位置。</p>
+        <label className="transparent-setting"><input id="motion-paged" type="checkbox" checked={settings.motionMode === 'paged'} onChange={event => set('motionMode', event.target.checked ? 'paged' : 'continuous')} />定页阅读（正文不滑动）</label>
+        <p className="field-note">默认开启。一屏内文字完全静止，只有指引线随当前字移动，读完一屏才整体换页；此时「视线停留行」不生效。阅读速度和位置计算不变。取消勾选可回到原来的连续滚动。</p>
+        <label className="transparent-setting"><input id="rest-reminder" type="checkbox" checked={settings.restReminder} onChange={event => set('restReminder', event.target.checked)} />连续阅读 20 分钟后柔和提醒</label>
+        <p className="field-note">默认关闭；不打断、不暂停、不打卡，提示 8 秒后自动消失，暂停阅读会重新计时。</p>
+      </details>
       <details className="settings-advanced"><summary>高级 · 视线停留行</summary><label className="range-label" htmlFor="cursor-row">视线停留行 <output>第 {settings.cursorRow} <small>行</small></output></label>
         <input id="cursor-row" type="range" ref={updateRangeFill} min={MIN_CURSOR_ROW} max={MAX_VISIBLE_LINES} step="1" value={settings.cursorRow} onChange={e => set('cursorRow', Number(e.target.value))} />
         <p className="field-note">从上往下数第2–30行；空间不足时临时适配，恢复后回到所选行，三种指引线都生效。</p>

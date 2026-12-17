@@ -79,8 +79,11 @@ export class ReadingRenderer {
   paint(frame: ReturnType<typeof motionFrame>, secondsPerWord?: number) {
     const { metrics: m } = this;
     const elapsed = (words: number) => secondsPerWord === undefined ? words * 60 / this.settings.speed : words * secondsPerWord;
-    const anchor = m.cursorRow - 1;
-    const first = Math.max(0, Math.floor(frame.scroll - anchor) - 1);
+    // 定页模式把连续滚动量化到整页：页内正文完全静止，只在跨页时离散换页。
+    const paged = this.settings.motionMode === 'paged';
+    const scroll = paged ? Math.floor(frame.scroll / m.visibleLines) * m.visibleLines : frame.scroll;
+    const anchor = paged ? 0 : m.cursorRow - 1;
+    const first = Math.max(0, Math.floor(scroll - anchor) - 1);
     const last = Math.min(this.layout.rows.length, first + m.visibleLines + 5);
     const reusable: RowView[] = [];
     for (const [index, row] of this.rows) {
@@ -94,7 +97,7 @@ export class ReadingRenderer {
       this.rows.set(index, row);
     }
     for (const row of reusable) row.element.remove();
-    const scrollTransform = `translate3d(0, ${(first - frame.scroll) * m.lineHeight}px, 0)`;
+    const scrollTransform = `translate3d(0, ${(first - scroll) * m.lineHeight}px, 0)`;
     if (this.containerTransform !== scrollTransform) {
       this.containerTransform = scrollTransform;
       this.container.style.transform = scrollTransform;
@@ -133,7 +136,7 @@ export class ReadingRenderer {
     if (this.cursorHidden !== hidden) { this.cursorHidden = hidden; this.cursor.hidden = hidden; }
     const width = `${frame.width * m.cellWidth}px`;
     if (this.cursorWidth !== width) { this.cursorWidth = width; this.cursor.style.width = width; }
-    const cursorTransform = `translate3d(${frame.x * m.cellWidth}px, ${(anchor + frame.y - frame.scroll) * m.lineHeight + m.underlineOffset}px, 0)`;
+    const cursorTransform = `translate3d(${frame.x * m.cellWidth}px, ${(anchor + frame.y - scroll) * m.lineHeight + m.underlineOffset}px, 0)`;
     if (this.cursorTransform !== cursorTransform) {
       this.cursorTransform = cursorTransform;
       this.cursor.style.transform = cursorTransform;

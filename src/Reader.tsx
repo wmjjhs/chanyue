@@ -74,6 +74,8 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
   const resumeAfterTools = useRef(false);
   const [quickOpen, setQuickOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [restNotice, setRestNotice] = useState('');
+  const restElapsed = useRef(0), restShown = useRef(false), restNoticeUntil = useRef(0);
   const [reviewing, setReviewing] = useState(false);
   const [modeOpen, setModeOpen] = useState(false), [modeTarget, setModeTarget] = useState<ReadingPreference['mode'] | null>(null);
   const [modeBusy, setModeBusy] = useState(false), [modeError, setModeError] = useState('');
@@ -304,7 +306,19 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
     const tick = (now: number) => {
       if (!playingRef.current) return;
       const limit = latest.current.settings.sentenceMode && sentenceTarget.current !== null ? glyphPosition(documentModel, sentenceTarget.current) : documentModel.words.length;
-      if (last !== null) position.current = advanceSentence(position.current, settings.speed / 60 * Math.min((now - last) / 1000, 0.1), limit).position;
+      if (last !== null) {
+        const dt = Math.min((now - last) / 1000, 0.1);
+        position.current = advanceSentence(position.current, settings.speed / 60 * dt, limit).position;
+        if (settings.restReminder) {
+          restElapsed.current += dt;
+          if (!restShown.current && restElapsed.current >= 1200) {
+            restShown.current = true;
+            restNoticeUntil.current = now + 8000;
+            setRestNotice('已连续阅读 20 分钟，可以抬头看看远处，休息一下。');
+          }
+        }
+        if (restNoticeUntil.current && now >= restNoticeUntil.current) { restNoticeUntil.current = 0; setRestNotice(''); }
+      }
       last = now;
       paint();
       if (position.current >= limit) { setRunning(false); persist(); return; }
@@ -313,7 +327,12 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
     };
     animation = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(animation);
-  }, [playing, blocked, listening, settings.speed, documentModel, paint, persist, setRunning]);
+  }, [playing, blocked, listening, settings.speed, settings.restReminder, documentModel, paint, persist, setRunning]);
+  useEffect(() => {
+    if (playing) return;
+    restElapsed.current = 0; restShown.current = false; restNoticeUntil.current = 0;
+    setRestNotice('');
+  }, [playing]);
 
   const pause = useCallback(() => { playbackIntent.current++; if (listeningRef.current) speech.pause(); setRunning(false); persist(); }, [persist, setRunning, speech]);
   useEffect(() => { if (blocked) pause(); }, [blocked, pause]);
@@ -576,6 +595,7 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
     <div className="reader-context-bar" hidden={focused}>
       {returnPoint && <div className="reader-preview-bar" role="region" aria-label="临时查看"><span>临时查看 · 原进度未改变</span><button disabled={continuing} onClick={returnFromTools}>返回阅读处</button><button disabled={continuing} onClick={() => void continueFromHere()}>{continuing ? '正在保存…' : '从这里继续'}</button></div>}
       {notice && <p className="reader-notice" role="status">{notice}</p>}
+      {restNotice && <p className="reader-notice" role="status">{restNotice}</p>}
       {copyText && <label className="tools-manual-copy">手动复制所选文字<textarea readOnly value={copyText} rows={3} onFocus={event => event.currentTarget.select()} /><button onClick={() => setCopyText('')}>收起复制框</button></label>}
       {selectedExcerpt && toolsSource === null && <div className="reader-selection-actions" role="group" aria-label="所选正文操作"><button onPointerDown={event => event.preventDefault()} onClick={() => { pause(); setInitialExcerpt(selectedExcerpt); setToolsView(value => ({ ...value, tab: 'notes' })); setToolsSource(selectedExcerpt.start); }}>摘录所选</button><button onPointerDown={event => event.preventDefault()} onClick={() => void copySelection()}>复制</button></div>}
     </div>
@@ -597,7 +617,7 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
         activateText();
       }}
       onKeyDown={event => { if (event.target === event.currentTarget && event.key === 'Enter') { event.preventDefault(); activateText(); } }}>
-      <div className="reading-band multiline-band" ref={band} data-testid="reading-band" data-max-lines={settings.maxLines} data-visible-lines={metrics.visibleLines} data-line-height={metrics.lineHeight} data-cell-width={metrics.cellWidth} data-columns={metrics.columns} data-mode={settings.layoutMode} data-cursor-words={settings.cursorWords} data-cursor-mode={settings.cursorMode} data-cursor-row={metrics.cursorRow} data-requested-cursor-row={settings.cursorRow} data-underline-offset={metrics.underlineOffset}
+      <div className="reading-band multiline-band" ref={band} data-testid="reading-band" data-max-lines={settings.maxLines} data-visible-lines={metrics.visibleLines} data-line-height={metrics.lineHeight} data-cell-width={metrics.cellWidth} data-columns={metrics.columns} data-mode={settings.layoutMode} data-cursor-words={settings.cursorWords} data-cursor-mode={settings.cursorMode} data-peripheral-fade={settings.peripheralFade} data-motion-mode={settings.motionMode} data-cursor-row={metrics.cursorRow} data-requested-cursor-row={settings.cursorRow} data-underline-offset={metrics.underlineOffset}
         style={{ width: width + 32, height: '100%', background: settings.lineColor, color: settings.textColor, fontSize: metrics.fontSize, fontFamily: fonts[settings.font], '--cell-width': `${metrics.cellWidth}px`, '--line-height': `${metrics.lineHeight}px` } as CSSProperties}>
         <div className="reading-grid" style={{ width }}>
           <div className="flowing-text multiline-text" ref={text} aria-hidden="true" />

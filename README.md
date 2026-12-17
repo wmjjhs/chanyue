@@ -1,7 +1,7 @@
 <!-- 版权所有：波哥 -->
 # 禅阅
 
-禅阅提供独立 Android、iOS App 和网页版 PWA，使用 React、TypeScript、Vite、Capacitor 和 PDF.js。三个版本共用阅读界面、导入、目录搜索、书签摘录、指读留痕和环境音；无需后端，书籍解析在本机完成。系统字体与文件选择器会随设备不同。
+禅阅提供独立 Android、iOS App、Windows 桌面版和网页版 PWA，使用 React、TypeScript、Vite、Capacitor、Electron 和 PDF.js。各版本共用阅读界面、导入、目录搜索、书签摘录、指读留痕和环境音；无需后端，书籍解析在本机完成。系统字体与文件选择器会随设备不同。
 
 ## 安装独立 Android App
 
@@ -87,6 +87,15 @@
 
 安装后**首次启动前**开启飞行模式：打开 App → 导入三种本地文件 → 设置最高速度 1600 → 横竖屏阅读 → 锁屏/切后台 → 重开确认进度和设置 → 删除/重命名。还需检查设备字体、文件选择器、刘海安全区、iOS 隐私清单与签名；Windows 下的 WebKit 模拟不能替代这些验收。
 
+## 安装 Windows 桌面版
+
+Windows 版用 Electron 把与移动端完全相同的 `dist-native` 离线资源装进独立窗口，不需要浏览器、本地服务或联网；书库存在 Electron 的本机用户数据中，与 Android、iPhone、网页版互不迁移。
+
+- 产物：`artifacts/windows/Chanyue-1.11.3-Windows-Setup.exe`，NSIS 安装程序，简体中文向导，可选择安装目录、创建桌面与开始菜单快捷方式，可在「应用和功能」中卸载。默认按当前用户安装，不需要管理员权限。
+- 构建：安装 `electron` 与 `electron-builder` 后运行 `npm run windows:build`（先 `npm run build:native`，再用 NSIS 打包）；`npm run windows:portable` 仍可生成免安装单文件版，`npm run windows:dev` 可在开发模式直接启动窗口。入口是 `electron/main.cjs`，通过自定义 `app://` 协议提供 `dist-native` 的绝对路径资源，保持与移动端相同的 CSP；`dist-native` 以 `extraResources` 放进 `resources/`，不打进 asar。
+- 备份导出会弹出系统「保存文件」对话框，导入使用系统文件选择器。桌面版不走 Capacitor 原生桥，因此**不支持设备离线中文语音听书**，能力预检会明确提示；阅读、导入、目录搜索、书签摘录、背诵、环境音和备份恢复都可用。
+- 桌面版未做代码签名，Windows SmartScreen 可能提示「未知发布者」，首次运行选择「更多信息 → 仍要运行」。卸载**不会删除书库**（Electron 用户数据保留在本机），但仍建议升级或卸载前先导出备份；安装包不会设置开机启动。
+
 ## 启动网页版
 
 推荐 Node.js 24。首次运行 `npm install`，然后运行 `npm run dev`，打开终端显示的网址（默认 `http://localhost:5173`）。
@@ -133,6 +142,7 @@
 - 环境音为已试听确认的真实录音：雨B「轻柔雨幕」— [soundrecorder7 / 167034](https://freesound.org/people/soundrecorder7/sounds/167034/)，风A「风过树叶」— [o_ciz / 475448](https://freesound.org/people/o_ciz/sounds/475448/)，溪A「苏格兰浅溪」— [BurghRecords / 446019](https://freesound.org/people/BurghRecords/sounds/446019/)，原站均标注 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)。使用与试听同源、哈希核验的公开高质量MP3预览，非原始无损录音；解码后保持双声道（雨B左右相同，不人工扩宽），只做恒定增益、去直流及2秒平滑等功率首尾交叠，不加音乐。正式循环为24／58／58秒，44.1kHz、16bit PCM WAV，总计约24.7 MB。
 - `assets/ambience/` 保存处理后的gzip无损压缩资产及 `sources.json` 来源、授权、选音、参数和哈希清单；`scripts/generate-ambience.mjs` 常规构建仅使用Node内置模块解压核验，无需联网、Python或FFmpeg。重新处理需 `numpy`、`imageio-ffmpeg`，运行 `python scripts/prepare-recorded-ambience.py --source-directory <含manifest.json与original-previews的已核验试听目录>`。PWA缓存单文件上限11 MB、运行时读取上限11 MB，时长上限仍60秒。错误或中断不阻断阅读；请配合系统音量低音量使用，百分比不代表安全响度。最终循环听感及真机表现仍需iPhone验收。
 - 手机横竖屏布局自动切换。需关闭 iPhone 的竖排方向锁定；App 不会强行锁定方向。动态文字仍可能引发不适，建议先用120–300字/分钟，出现不适立即暂停，不能保证消除头晕。
+- **低运动组合**：设置「节奏 → 低运动」里有三项，可单独或组合使用。「上下边缘渐隐」默认开启，让视野上下边缘的文字淡出，减少周边视野收到的移动信号，中间文字保持清晰。「定页阅读」**默认开启**，把连续滚动量化成整页，一屏内正文完全静止、只有指引线随当前字移动，读完一屏才离散换页；阅读速度、位置与留痕计算都不变，此时「视线停留行」不生效，取消勾选可回到连续滚动。「连续阅读 20 分钟后柔和提醒」默认关闭，不打断、不暂停、不打卡，提示 8 秒后自动消失，暂停会重新计时。降低速度、减少行数上限、加宽跟随线、切换到留痕渐隐也能进一步降低运动量。
 - 书架支持批量导入、搜索、排序、阅读状态筛选、重命名和确认删除。
 - 网页版使用 IndexedDB 与 localStorage；独立 iOS 版使用私有文件夹与 Preferences。内容仅以纯文本渲染。
 - 独立 iOS 版资源随包安装、首次启动无需联网；PWA 则需先联网完成缓存。开发模式不注册 Service Worker。
