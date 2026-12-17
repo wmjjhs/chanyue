@@ -231,6 +231,10 @@ def assert_guided_reading(page, engine):
     setting_control(page, '#cursor-thickness').fill('3')
     setting_control(page, '[aria-label="指引线颜色"]').fill('#e5b77b')
     setting_control(page, '#reading-speed').fill('600')
+    # 默认已改为定页；此用例验证连续滚动的运动学一致性，先确认默认再临时切回。
+    page.locator('.settings-advanced').filter(has_text='低运动').locator('summary').click()
+    expect(page.locator('#motion-paged')).to_be_checked()
+    page.locator('#motion-paged').uncheck()
     save_settings(page)
     assert_reader_layout(page)
     expect(page.locator('.scan-cursor')).to_have_css('background-color', 'rgb(229, 183, 123)')
@@ -737,6 +741,9 @@ def assert_anchor_and_spacing(page, engine):
     setting_control(page, '#font-size').fill('12')
     setting_control(page, '#max-lines').fill('30')
     setting_control(page, '#reading-speed').fill('600')
+    # 停留行与铺满断言基于连续滚动；此用例临时切回连续模式。
+    page.locator('.settings-advanced').filter(has_text='低运动').locator('summary').click()
+    page.locator('#motion-paged').uncheck()
     save_settings(page)
     band=page.locator('.reading-band')
     expect(band).to_have_attribute('data-visible-lines', '30')
