@@ -177,9 +177,13 @@ export function pageTarget(layout: ReadingLayout, visibleLines: number, page: nu
   return { rowIndex, position: layout.rows[rowIndex].wordStart };
 }
 
+export function lineFactorOf(settings: Settings) {
+  return settings.density === 'relaxed' ? 2.2 : settings.density === 'balanced' ? 1.85 : 1.65;
+}
+
 export function readingMetrics(width: number, height: number, settings: Settings, requestedScale = 1) {
   const maxScale = Number.isFinite(requestedScale) ? Math.max(1, Math.min(2, requestedScale)) : 1;
-  const lineFactor = settings.density === 'relaxed' ? 2.2 : settings.density === 'balanced' ? 1.85 : 1.65;
+  const lineFactor = lineFactorOf(settings);
   const cellFactor = 1.12;
   const underlineSpace = 2 * (MAX_CURSOR_THICKNESS + 3);
   const halfHeight = Math.floor(height / 2);

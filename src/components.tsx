@@ -6,6 +6,7 @@ import { createSystemSpeech, speechVoices, emptySpeechAvailability, type SpeechA
 import { diagnosePronunciationRules, parsePronunciationRules, MAX_PRONUNCIATION_RULES } from './speech-text';
 import { BookOpen, X, RotateCcw, Check, CircleAlert, Smartphone, ShieldCheck, MoveHorizontal, Download, HardDrive } from 'lucide-react';
 import { defaultSettings, validateSettings, fonts, MAX_READING_SPEED, MAX_CURSOR_WORDS, MAX_CURSOR_THICKNESS, MAX_VISIBLE_LINES, MIN_FONT_SIZE, MIN_CURSOR_ROW, themes, type Book, type Settings } from './model';
+import { lineFactorOf } from './reading-layout';
 import type { ReadingPreference } from './book-state';
 import { Capacitor } from '@capacitor/core';
 import { App as NativeApp } from '@capacitor/app';
@@ -193,7 +194,7 @@ export function SettingsPanel({ settings: initialSettings, onChange, onClose, bo
   const [speechNotice, setSpeechNotice] = useState('');
   const [speechBusy, setSpeechBusy] = useState(false);
   const [demo, setDemo] = useState(false);
-  const [demoStep, setDemoStep] = useState(0);
+  const previewLine = useRef<HTMLElement>(null);
   const [reducedMotion, setReducedMotion] = useState(() => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false);
   const stopAmbient = useCallback(() => {
     if (ambientTimer.current !== null) clearTimeout(ambientTimer.current);
@@ -207,6 +208,8 @@ export function SettingsPanel({ settings: initialSettings, onChange, onClose, bo
     setSpeechBusy(false);
   }, []);
   const stopPreviews = useCallback(() => { stopAmbient(); stopSpeech(); setDemo(false); }, [stopAmbient, stopSpeech]);
+  const previewWords = guideMode === 'follow' ? Math.min(settings.cursorWords, 10) : 10;
+  const demoMsPerWord = 60000 / Math.max(30, settings.speed);
   useEffect(() => {
     const media = window.matchMedia?.('(prefers-reduced-motion: reduce)');
     const change = () => { setReducedMotion(media?.matches ?? false); if (media?.matches) setDemo(false); };
@@ -225,11 +228,29 @@ export function SettingsPanel({ settings: initialSettings, onChange, onClose, bo
     return () => { disposed = true; removeNative?.(); document.removeEventListener('visibilitychange', hidden); window.removeEventListener('pagehide', stop); stopPreviews(); };
   }, [stopPreviews]);
   useEffect(() => {
-    if (!demo || reducedMotion) return;
-    const timer = setInterval(() => setDemoStep(step => (step + 1) % 10), 450);
+    const line = previewLine.current;
+    if (!line) return;
+    if (!demo || reducedMotion) {
+      line.style.left = '0%';
+      line.style.width = guideMode === 'follow' ? `${previewWords * 10}%` : '65%';
+      return;
+    }
+    // 与实际阅读一致：每帧连续推进、按阅读速度计时、换行瞬间回到行首不飞行。
+    let animation = 0, last: number | null = null, progress = 0;
+    const tick = (now: number) => {
+      if (last !== null) {
+        const next = progress + (now - last) / demoMsPerWord;
+        progress = next >= 10 ? next - 10 : next;
+      }
+      last = now;
+      if (guideMode === 'follow') line.style.left = `${Math.min(progress, 10 - previewWords) * 10}%`;
+      else line.style.width = `${Math.min(10, progress + 1) * 10}%`;
+      animation = requestAnimationFrame(tick);
+    };
+    animation = requestAnimationFrame(tick);
     const end = setTimeout(() => setDemo(false), 10000);
-    return () => { clearInterval(timer); clearTimeout(end); };
-  }, [demo, reducedMotion]);
+    return () => { cancelAnimationFrame(animation); clearTimeout(end); };
+  }, [demo, reducedMotion, demoMsPerWord, guideMode, previewWords]);
   const startAmbient = () => {
     stopPreviews(); setSpeechNotice('');
     setAmbientNotice(settings.ambientVolume === 0 ? '当前音量为 0，调高后可试听。' : '试听最多 10 秒，不改变环境音开关。');
@@ -258,17 +279,16 @@ export function SettingsPanel({ settings: initialSettings, onChange, onClose, bo
       if (current()) { stopSpeech(); setSpeechNotice(`试听失败：${error instanceof Error ? error.message : '语音暂不可用，请重试。'}`); }
     }
   };
-  const previewWords = guideMode === 'follow' ? Math.min(settings.cursorWords, 10) : 10;
   const panel = (group: SettingGroup) => ({ role: 'tabpanel', id: `${tabsId}-${group}-panel`, 'aria-labelledby': `${tabsId}-${group}-tab`, hidden: activeGroup !== group, tabIndex: 0 });
   return <Modal title="找到你的阅读节奏" eyebrow="READING PREFERENCES / 阅读设置" onClose={discard} className="settings-modal">
     <div className="settings-preview" style={{ background: settings.pageColor }}>
-      <div className="multiline-preview" aria-label="实际字号预览" style={{ color: settings.textColor, background: settings.lineColor, fontFamily: fonts[settings.font], fontSize: settings.fontSize, lineHeight: 1.65 }}>
-        <span className="preview-window">{Array.from('把目光留在此刻从容读').map((glyph, i) => <span key={i}>{glyph}</span>)}<i className="preview-underline" aria-hidden="true" style={{ height: settings.cursorThickness, left: demo && guideMode === 'follow' ? `${Math.min(demoStep, 10 - previewWords) * 10}%` : 0, right: 'auto', width: guideMode === 'follow' ? `${previewWords * 10}%` : demo ? `${(demoStep + 1) * 10}%` : '65%', background: settings.cursorTransparent ? 'transparent' : settings.cursorColor }} /></span>
+      <div className="multiline-preview" aria-label="实际字号预览" style={{ color: settings.textColor, background: settings.lineColor, fontFamily: fonts[settings.font], fontSize: settings.fontSize, lineHeight: lineFactorOf(settings) }}>
+        <span className="preview-window">{Array.from('把目光留在此刻从容读').map((glyph, i) => <span key={i}>{glyph}</span>)}<i ref={previewLine} className="preview-underline" aria-hidden="true" style={{ height: settings.cursorThickness, left: 0, right: 'auto', width: guideMode === 'follow' ? `${previewWords * 10}%` : '65%', background: settings.cursorTransparent ? 'transparent' : settings.cursorColor }} /></span>
         <span className={settings.layoutMode === 'semantic' ? 'preview-paragraph' : ''}>{settings.layoutMode === 'plain' ? '一字一句从容读下去' : '一字一句，从容读下去。'}</span>
       </div>
       <span style={{ color: settings.textColor }}>{guideMode === 'follow' ? `跟随 · ${settings.cursorWords} 字` : guideMode === 'fade' ? '留痕渐隐 · 越往前越淡' : '留痕 · 读过留线'} · {settings.cursorThickness} px{guideMode === 'follow' && settings.cursorWords > previewWords && ' · 预览仅示意10字'}</span>
     </div>
-    <div className="settings-preview-actions"><button type="button" className="text-button" disabled={reducedMotion || settings.cursorTransparent} aria-pressed={demo} onClick={() => { setDemoStep(0); setDemo(value => !value); }}>{demo ? '停止演示' : '演示指引线'}</button>{reducedMotion && <span className="field-note">已遵循系统减少动态效果，显示静态预览。</span>}</div>
+    <div className="settings-preview-actions"><button type="button" className="text-button" disabled={reducedMotion || settings.cursorTransparent} aria-pressed={demo} onClick={() => setDemo(value => !value)}>{demo ? '停止演示' : '演示指引线'}</button>{reducedMotion && <span className="field-note">已遵循系统减少动态效果，显示静态预览。</span>}</div>
     <p className="field-note">预览按实际字号显示，不缩小字号；宽度不足时可横向滚动查看。</p>
     <p className="settings-scope"><strong>{bookSpecific ? '本书' : '新书默认'}</strong> · 字号、速度、句末暂停　<strong>全部书籍</strong> · 其余设置</p>
     <nav className="settings-groups" role="tablist" aria-label="设置分组">

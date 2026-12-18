@@ -493,6 +493,20 @@ describe('设置可达性、草稿与隔离试听', () => {
     expect(button.textContent).toBe('演示指引线'); expect(options.onChange).not.toHaveBeenCalled();
   });
 
+  it('指引线演示按阅读速度逐帧连续推进，不按整格跳动', async () => {
+    vi.useFakeTimers(); const options = props(); await render(<SettingsPanel {...options} />);
+    const button = container.querySelector('.settings-preview-actions button');
+    const line = container.querySelector('.preview-underline') as HTMLElement;
+    await act(async () => button.click());
+    await act(async () => { await vi.advanceTimersByTimeAsync(120); });
+    const first = parseFloat(line.style.left);
+    expect(first).toBeGreaterThan(0);
+    expect(Number.isInteger(first / 10)).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(120); });
+    expect(parseFloat(line.style.left)).toBeGreaterThan(first);
+    expect(options.onChange).not.toHaveBeenCalled();
+  });
+
   it('未保存打开备份先确认，不会无提示丢草稿', async () => {
     const options = props({ onBackup: vi.fn() }); await render(<SettingsPanel {...options} />);
     await change(container.querySelector('#font-size'), '44'); await click('[data-settings-backup]');
