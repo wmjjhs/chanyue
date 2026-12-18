@@ -36,6 +36,12 @@ describe('阅读设置与进度', () => {
     const old = validateSettings({ version: 2, fontSize: 28, speed: 240, cursorWords: 1, maxLines: 6 });
     expect(old).toMatchObject({ fontSize: 28, speed: 240, cursorWords: 1, maxLines: 6 });
   });
+  it('手工翻页默认关闭、拒绝非法值，且只在定页模式下生效', () => {
+    expect(validateSettings(null)).toMatchObject({ motionMode: 'paged', pageTurn: 'auto' });
+    expect(validateSettings({ version: 2, pageTurn: 'manual' })).toMatchObject({ pageTurn: 'manual' });
+    expect(validateSettings({ pageTurn: 'invalid' })).toMatchObject({ pageTurn: 'auto' });
+    expect(validateSettings({ version: 2, motionMode: 'continuous', pageTurn: 'manual' })).toMatchObject({ motionMode: 'continuous', pageTurn: 'manual' });
+  });
   it('密度预设不缩小字号，旧配置仍沿用原行数，常亮需主动开启', () => {
     const legacy = validateSettings({ version: 2, fontSize: 28, maxLines: 6 });
     expect(legacy.density).toBe('legacy'); expect(legacy.keepAwake).toBe(false);

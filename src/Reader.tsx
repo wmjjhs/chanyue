@@ -75,6 +75,8 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
   const [quickOpen, setQuickOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [restNotice, setRestNotice] = useState('');
+  const [pageNotice, setPageNotice] = useState('');
+  const waitingPage = useRef(false);
   const restElapsed = useRef(0), restShown = useRef(false), restNoticeUntil = useRef(0);
   const [reviewing, setReviewing] = useState(false);
   const [modeOpen, setModeOpen] = useState(false), [modeTarget, setModeTarget] = useState<ReadingPreference['mode'] | null>(null);
@@ -305,7 +307,19 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
     let saved = 0;
     const tick = (now: number) => {
       if (!playingRef.current) return;
-      const limit = latest.current.settings.sentenceMode && sentenceTarget.current !== null ? glyphPosition(documentModel, sentenceTarget.current) : documentModel.words.length;
+      const { layout: lines, metrics: m, settings: preferences } = latest.current;
+      const baseLimit = preferences.sentenceMode && sentenceTarget.current !== null ? glyphPosition(documentModel, sentenceTarget.current) : documentModel.words.length;
+      const manualPage = preferences.motionMode === 'paged' && preferences.pageTurn === 'manual';
+      const pages = manualPage ? pagination(lines.rows.length, m.visibleLines, currentRow()) : null;
+      const nextPage = pages ? pageTarget(lines, m.visibleLines, pages.current + 1) : null;
+      // 页尾边界与「前进一页 / 页码跳转」共用 pageTarget，避免两套分页错位；句末目标更早时优先。
+      // 已停在边界说明用户刚点击继续，这次推进以再下一屏末尾为目标，否则会被当前屏末尾立刻拦住。
+      const atBoundary = nextPage ? position.current >= nextPage.position - 0.01 : false;
+      const stopPage = atBoundary && pages ? pageTarget(lines, m.visibleLines, pages.current + 2) : null;
+      const stopAt = stopPage ? stopPage.position : nextPage ? nextPage.position : Infinity;
+      // 停在临界点之前一点点，画面保持当前屏，点击后继续推进才真正换页。
+      const pageLimit = Number.isFinite(stopAt) ? Math.max(0, stopAt - 0.01) : Infinity;
+      const limit = Math.min(baseLimit, pageLimit);
       if (last !== null) {
         const dt = Math.min((now - last) / 1000, 0.1);
         position.current = advanceSentence(position.current, settings.speed / 60 * dt, limit).position;
@@ -321,13 +335,19 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
       }
       last = now;
       paint();
-      if (position.current >= limit) { setRunning(false); persist(); return; }
+      if (position.current >= limit) {
+        const atPageEnd = manualPage && position.current >= pageLimit && position.current < baseLimit;
+        waitingPage.current = atPageEnd;
+        setPageNotice(atPageEnd ? '本屏已读完，点一下继续，或按空格 / →' : '');
+        setRunning(false); persist(); return;
+      }
       if (now - saved >= 1500) { persist(); saved = now; }
       animation = requestAnimationFrame(tick);
     };
     animation = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(animation);
-  }, [playing, blocked, listening, settings.speed, settings.restReminder, documentModel, paint, persist, setRunning]);
+  }, [playing, blocked, listening, settings.speed, settings.restReminder, settings.pageTurn, settings.motionMode, currentRow, documentModel, paint, persist, setRunning]);
+  useEffect(() => { if (playing) { waitingPage.current = false; setPageNotice(''); } }, [playing]);
   useEffect(() => {
     if (playing) return;
     restElapsed.current = 0; restShown.current = false; restNoticeUntil.current = 0;
@@ -426,6 +446,8 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
   const onSpeechRate = (rate: number) => speech.setRate(rate);
   const activateText = () => {
     if (blocked || modeOpen || toolsSource !== null || practiceSource !== null || window.getSelection()?.toString()) return;
+    // 手工翻页等待中，点正文就是翻到下一屏，不弹快捷调整。
+    if (waitingPage.current) { void toggle(); return; }
     // 专注模式只做一件事：点正文就是暂停/继续，绝不退出专注、也绝不弹出面板。
     if (focused) { void toggle(); return; }
     if (playingRef.current || listeningRef.current && speech.getSnapshot().active) {
@@ -553,6 +575,7 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
     const target = pageTarget(lines, m.visibleLines, page);
     if (!target) return;
     seek(target.position, doc.offsets[lines.rows[target.rowIndex].start]);
+    waitingPage.current = false; setPageNotice('');
     if (pageInput.current) pageInput.current.value = '';
   }, [seek]);
   const step = useCallback((direction: number) => {
@@ -573,7 +596,14 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
     const handler = (event: KeyboardEvent) => {
       if (quickOpen && event.key === 'Escape' && !blocked && toolsSource === null && practiceSource === null) { event.preventDefault(); closeQuick(); return; }
       if (focused && event.key === 'Escape' && !blocked && toolsSource === null && practiceSource === null) { event.preventDefault(); revealControls(); return; }
-      if (blocked || modeOpen || toolsSource !== null || practiceSource !== null || event.altKey || event.ctrlKey || event.metaKey || (event.target instanceof HTMLElement && event.target.closest('.reader-quick-panel,input,button,select,textarea,[contenteditable]'))) return;
+      if (blocked || modeOpen || toolsSource !== null || practiceSource !== null || event.altKey || event.ctrlKey || event.metaKey) return;
+      // 页尾等待时焦点常在播放按钮上，键盘守卫会拦掉空格和方向键；这里单独放行翻页手势。
+      if (waitingPage.current && (event.code === 'Space' || event.key === 'ArrowRight' || event.key === 'ArrowLeft')) {
+        event.preventDefault();
+        if (event.key === 'ArrowLeft') step(-1); else void toggle();
+        return;
+      }
+      if (event.target instanceof HTMLElement && event.target.closest('.reader-quick-panel,input,button,select,textarea,[contenteditable]')) return;
       if (event.code === 'Space') { event.preventDefault(); toggle(); }
       if (event.key === 'ArrowLeft') { event.preventDefault(); step(-1); }
       if (event.key === 'ArrowRight') { event.preventDefault(); step(1); }
@@ -596,6 +626,7 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
       {returnPoint && <div className="reader-preview-bar" role="region" aria-label="临时查看"><span>临时查看 · 原进度未改变</span><button disabled={continuing} onClick={returnFromTools}>返回阅读处</button><button disabled={continuing} onClick={() => void continueFromHere()}>{continuing ? '正在保存…' : '从这里继续'}</button></div>}
       {notice && <p className="reader-notice" role="status">{notice}</p>}
       {restNotice && <p className="reader-notice" role="status">{restNotice}</p>}
+      {pageNotice && <p className="reader-notice" role="status">{pageNotice}</p>}
       {copyText && <label className="tools-manual-copy">手动复制所选文字<textarea readOnly value={copyText} rows={3} onFocus={event => event.currentTarget.select()} /><button onClick={() => setCopyText('')}>收起复制框</button></label>}
       {selectedExcerpt && toolsSource === null && <div className="reader-selection-actions" role="group" aria-label="所选正文操作"><button onPointerDown={event => event.preventDefault()} onClick={() => { pause(); setInitialExcerpt(selectedExcerpt); setToolsView(value => ({ ...value, tab: 'notes' })); setToolsSource(selectedExcerpt.start); }}>摘录所选</button><button onPointerDown={event => event.preventDefault()} onClick={() => void copySelection()}>复制</button></div>}
     </div>

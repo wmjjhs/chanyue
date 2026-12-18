@@ -92,7 +92,7 @@ const GROUP_FIELDS: Record<SettingGroup, readonly (keyof Settings)[]> = {
   typography: ['font', 'fontSize'], colors: ['textColor', 'lineColor', 'pageColor'],
   layout: ['layoutMode', 'density', 'maxLines'],
   guide: ['cursorMode', 'trailFade', 'cursorTransparent', 'cursorColor', 'cursorThickness', 'cursorWords', 'trailCurrent', 'trailRecent', 'trailMinimum', 'trailFadeLines', 'trailFadeDuration'],
-  rhythm: ['speed', 'sentenceMode', 'cursorRow', 'keepAwake', 'peripheralFade', 'motionMode', 'restReminder'],
+  rhythm: ['speed', 'sentenceMode', 'cursorRow', 'keepAwake', 'peripheralFade', 'motionMode', 'pageTurn', 'restReminder'],
   ambient: ['ambientEnabled', 'ambientSound', 'ambientVolume', 'ambientContinuePaused'],
   speech: ['speechEngine', 'speechVoice', 'speechRules'],
 };
@@ -385,6 +385,8 @@ export function SettingsPanel({ settings: initialSettings, onChange, onClose, bo
       <h4 className="low-motion-heading">低运动阅读 · 定页模式</h4>
       <label className="transparent-setting"><input id="motion-paged" type="checkbox" checked={settings.motionMode === 'paged'} onChange={event => set('motionMode', event.target.checked ? 'paged' : 'continuous')} />定页阅读（正文不滑动）</label>
       <p className="field-note">默认开启。一屏内文字完全静止，只有指引线随当前字移动，读完一屏才整体换页；此时「视线停留行」不生效。阅读速度和位置计算不变。取消勾选可回到原来的连续滚动。</p>
+      <label className="transparent-setting"><input id="page-turn-manual" type="checkbox" disabled={settings.motionMode !== 'paged'} checked={settings.pageTurn === 'manual'} onChange={event => set('pageTurn', event.target.checked ? 'manual' : 'auto')} />读完一屏等点击再翻页</label>
+      <p className="field-note">默认关闭，一屏读完自动换到下一屏。开启后页内仍按速度自动逐字推进，读完一屏停住，点正文、按空格或「前进一页」才继续；与句末暂停同时开启时取更早的边界。仅定页模式生效，不改变阅读位置与备份。</p>
       <details className="settings-advanced"><summary>更多低运动选项 · 渐隐与久读提醒</summary>
         <label className="transparent-setting"><input id="peripheral-fade" type="checkbox" checked={settings.peripheralFade} onChange={event => set('peripheralFade', event.target.checked)} />上下边缘渐隐</label>
         <p className="field-note">视野边缘的文字淡淡隐去，减少周边视野接收到的移动信号；中间文字保持清晰，不改变阅读速度或位置。</p>

@@ -726,6 +726,32 @@ def sample_anchor(page, duration=0):
     })''', duration)
 
 
+def assert_manual_page_turn(page, engine):
+    """手工翻页：页内自动推进，读完一屏停住，点一下才换页。"""
+    page.set_viewport_size({'width': 390, 'height': 844})
+    upload(page, '翻页测试.txt', ('把目光留在此刻从容读，' * 60).encode())
+    close_import(page)
+    page.get_by_role('button', name='阅读《翻页测试》', exact=True).click()
+    page.get_by_role('button', name='阅读设置', exact=True).click()
+    reset_settings(page)
+    setting_control(page, '#reading-speed').fill('1600')
+    page.locator('#page-turn-manual').check()
+    save_settings(page)
+    band = page.locator('.reading-band')
+    first_row = lambda: page.evaluate('Math.min(...[...document.querySelectorAll(".reading-row")].map(e=>Number(e.dataset.row)))')
+    page.get_by_role('button', name='开始', exact=True).click()
+    expect(page.locator('.reader-context-bar')).to_contain_text('本屏已读完', timeout=20000)
+    rows_at_stop, pos_at_stop = first_row(), float(band.get_attribute('data-position'))
+    page.wait_for_timeout(700)
+    assert float(band.get_attribute('data-position')) == pos_at_stop and first_row() == rows_at_stop
+    assert page.get_by_role('button', name='开始', exact=True).is_visible()
+    page.keyboard.press('Space')
+    expect(page.locator('.reader-context-bar')).not_to_contain_text('本屏已读完')
+    page.wait_for_timeout(600)
+    assert first_row() > rows_at_stop and float(band.get_attribute('data-position')) > pos_at_stop
+    page.get_by_role('button', name='返回书架').click()
+
+
 def assert_anchor_and_spacing(page, engine):
     page.set_viewport_size({'width': 1440, 'height': 1140})
     upload(page, '停留行测试.txt', ('甲乙丙丁戊己庚辛壬癸' * 2000).encode())
@@ -888,6 +914,7 @@ def main():
                 assert_pagination(page, engine.name)
                 assert_trail_modes(page, engine.name)
                 assert_anchor_and_spacing(page, engine.name)
+                assert_manual_page_turn(page, engine.name)
                 assert not errors, errors
             except Exception:
                 page.screenshot(path=str(ARTIFACTS / f'{engine.name}-failure.png'))
