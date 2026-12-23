@@ -83,11 +83,11 @@ export const MAX_CURSOR_THICKNESS = 6;
 export const defaultSettings: Settings = {
   version: 2, font: 'song', overrideSourceFont: false, fontSize: 28, textColor: '#364032',
   lineColor: '#eff1e7', pageColor: '#f7f7f2', speed: 240, sentenceMode: false,
-  maxLines: 30, density: 'legacy', keepAwake: false, layoutMode: 'semantic', cursorColor: '#7b9259', cursorTransparent: false, cursorThickness: 2, cursorWords: 1, cursorMode: 'pointer', cursorRow: 2,
+  maxLines: 30, density: 'legacy', keepAwake: false, layoutMode: 'semantic', cursorColor: '#7b9259', cursorTransparent: false, cursorThickness: 2, cursorWords: 1, cursorMode: 'trail', cursorRow: 2,
   trailFade: true, trailCurrent: 100, trailRecent: 65, trailMinimum: 25, trailFadeLines: 5, trailFadeDuration: 0.4,
   ambientEnabled: false, ambientSound: 'rain', ambientVolume: 20, ambientContinuePaused: true,
   speechEngine: 'system', speechVoice: '', speechRules: '',
-  motionMode: 'paged', pageTurn: 'auto', restReminder: false,
+  motionMode: 'paged', pageTurn: 'manual', restReminder: false,
 };
 
 export const themes = [
@@ -123,7 +123,7 @@ export function validateSettings(value: unknown): Settings {
     cursorTransparent: typeof v.cursorTransparent === 'boolean' ? v.cursorTransparent : defaultSettings.cursorTransparent,
     cursorThickness: Math.round(number(v.cursorThickness, 1, MAX_CURSOR_THICKNESS, defaultSettings.cursorThickness)),
     cursorWords: Math.round(number(v.cursorWords, 1, MAX_CURSOR_WORDS, defaultSettings.cursorWords)),
-    cursorMode: v.cursorMode === 'trail' ? 'trail' : 'pointer',
+    cursorMode: v.cursorMode === 'trail' || v.cursorMode === 'pointer' ? v.cursorMode : defaultSettings.cursorMode,
     cursorRow: Math.round(number(v.cursorRow, MIN_CURSOR_ROW, MAX_VISIBLE_LINES, defaultSettings.cursorRow)),
     trailFade: boolean(v.trailFade, defaultSettings.trailFade),
     trailCurrent, trailRecent,
@@ -138,7 +138,7 @@ export function validateSettings(value: unknown): Settings {
     speechVoice: typeof v.speechVoice === 'string' && /^[\p{L}\p{N}._\- ]{0,120}$/u.test(v.speechVoice) ? v.speechVoice : '',
     speechRules: typeof v.speechRules === 'string' && v.speechRules.length <= 4000 ? v.speechRules : '',
     motionMode: v.motionMode === 'paged' || v.motionMode === 'continuous' ? v.motionMode : defaultSettings.motionMode,
-    pageTurn: v.pageTurn === 'manual' ? 'manual' : 'auto',
+    pageTurn: v.pageTurn === 'manual' || v.pageTurn === 'auto' ? v.pageTurn : defaultSettings.pageTurn,
     restReminder: boolean(v.restReminder, defaultSettings.restReminder),
   };
 }

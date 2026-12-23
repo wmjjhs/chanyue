@@ -53,11 +53,11 @@ describe('阅读设置与进度', () => {
     expect(validateSettings({ font: 'unknown' }).font).toBe(defaultSettings.font);
     expect(validateSettings({ version: 2, font: 'kai' }).font).toBe('kai');
   });
-  it('手工翻页默认关闭、拒绝非法值，且只在定页模式下生效', () => {
-    expect(validateSettings(null)).toMatchObject({ motionMode: 'paged', pageTurn: 'auto' });
-    expect(validateSettings({ version: 2, pageTurn: 'manual' })).toMatchObject({ pageTurn: 'manual' });
-    expect(validateSettings({ pageTurn: 'invalid' })).toMatchObject({ pageTurn: 'auto' });
-    expect(validateSettings({ version: 2, motionMode: 'continuous', pageTurn: 'manual' })).toMatchObject({ motionMode: 'continuous', pageTurn: 'manual' });
+  it('手工翻页默认开启、拒绝非法值，且只在定页模式下生效', () => {
+    expect(validateSettings(null)).toMatchObject({ motionMode: 'paged', pageTurn: 'manual' });
+    expect(validateSettings({ version: 2, pageTurn: 'auto' })).toMatchObject({ pageTurn: 'auto' });
+    expect(validateSettings({ pageTurn: 'invalid' })).toMatchObject({ pageTurn: 'manual' });
+    expect(validateSettings({ version: 2, motionMode: 'continuous', pageTurn: 'auto' })).toMatchObject({ motionMode: 'continuous', pageTurn: 'auto' });
   });
   it('密度预设不缩小字号，旧配置仍沿用原行数，常亮需主动开启', () => {
     const legacy = validateSettings({ version: 2, fontSize: 28, maxLines: 6 });
@@ -96,10 +96,10 @@ describe('阅读设置与进度', () => {
       expect(validateSettings({ cursorRow: input }).cursorRow).toBe(expected);
     }
   });
-  it('默认指读模式，留痕模式可保存，旧配置和非法模式安全回退', () => {
-    expect(defaultSettings.cursorMode).toBe('pointer');
-    for (const cursorMode of [undefined, null, '', 'unknown', true, 1, 'pointer']) expect(validateSettings({ version: 2, cursorMode }).cursorMode).toBe('pointer');
-    expect(validateSettings({ version: 2, cursorMode: 'trail', speed: 600, cursorWords: 50, cursorThickness: 6, cursorTransparent: true })).toMatchObject({ cursorMode: 'trail', speed: 600, cursorWords: 50, cursorThickness: 6, cursorTransparent: true });
+  it('默认留痕渐隐，指读仍可保存，旧配置和非法模式安全回退', () => {
+    expect(defaultSettings).toMatchObject({ cursorMode: 'trail', trailFade: true, motionMode: 'paged', pageTurn: 'manual' });
+    for (const cursorMode of [undefined, null, '', 'unknown', true, 1]) expect(validateSettings({ version: 2, cursorMode }).cursorMode).toBe('trail');
+    expect(validateSettings({ version: 2, cursorMode: 'pointer', speed: 600, cursorWords: 50, cursorThickness: 6, cursorTransparent: true })).toMatchObject({ cursorMode: 'pointer', speed: 600, cursorWords: 50, cursorThickness: 6, cursorTransparent: true });
   });
   it('窗口字数限制1–50，旧v2设置保留字速并默认有色1字窗口', () => {
     expect(validateSettings({ version: 2, speed: 600 })).toMatchObject({ speed: 600, cursorWords: 1, cursorTransparent: false });

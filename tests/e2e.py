@@ -233,9 +233,10 @@ def assert_guided_reading(page, engine):
     setting_control(page, '#cursor-thickness').fill('3')
     setting_control(page, '[aria-label="指引线颜色"]').fill('#e5b77b')
     setting_control(page, '#reading-speed').fill('600')
-    # 默认已改为定页；此用例验证连续滚动的运动学一致性，先确认默认再临时切回。
+    # 默认已改为定页留痕渐隐；此用例验证连续滚动+跟随指引线的运动学一致性，先确认默认再临时切回。
     expect(page.locator('#motion-paged')).to_be_checked()
-    page.locator('#motion-paged').uncheck()
+    setting_control(page, name='跟随').click()
+    setting_control(page, '#motion-paged').uncheck()
     save_settings(page)
     assert_reader_layout(page)
     expect(page.locator('.scan-cursor')).to_have_css('background-color', 'rgb(229, 183, 123)')
@@ -368,6 +369,8 @@ def assert_guided_reading(page, engine):
     assert position(page) == paused
     page.screenshot(path=str(ARTIFACTS / f'{engine}-multiline-settings.png'))
     reset_settings(page)
+    # 恢复默认后是留痕渐隐；后续窗口字数与运动学断言需要跟随（指读）模式。
+    setting_control(page, name='跟随').click()
     save_settings(page)
     expect(page.get_by_role('button', name='开始', exact=True)).to_be_visible()
     page.get_by_role('button', name='前进一页').click()
@@ -449,6 +452,7 @@ def assert_pagination(page, engine):
     page.get_by_role('button', name='阅读《分页测试》', exact=True).click()
     page.get_by_role('button', name='阅读设置', exact=True).click()
     reset_settings(page)
+    setting_control(page, name='跟随').click()
     setting_control(page, name='隐藏标点').click()
     setting_control(page, '#font-size').fill('12')
     setting_control(page, '#max-lines').fill('15')
@@ -565,6 +569,7 @@ def assert_pagination(page, engine):
     expect(band).to_have_attribute('data-page', '4')
     page.get_by_role('button', name='阅读设置', exact=True).click()
     reset_settings(page)
+    setting_control(page, name='跟随').click()
     expect(setting_control(page, '#guide-visible')).to_be_checked()
     expect(setting_control(page, '#cursor-words')).to_have_value('1')
     save_settings(page)
@@ -602,7 +607,8 @@ def assert_trail_modes(page, engine):
     page.get_by_role('button', name='阅读《双模式测试》', exact=True).click()
     page.get_by_role('button', name='阅读设置', exact=True).click()
     reset_settings(page)
-    expect(setting_control(page, name='跟随')).to_have_attribute('aria-pressed', 'true')
+    expect(setting_control(page, name='留痕·渐隐')).to_have_attribute('aria-pressed', 'true')
+    setting_control(page, name='跟随').click()
     setting_control(page, name='隐藏标点').click()
     setting_control(page, '#font-size').fill('28')
     setting_control(page, '#max-lines').fill('6')

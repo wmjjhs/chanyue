@@ -445,7 +445,7 @@ describe('设置可达性、草稿与隔离试听', () => {
   });
 
   it('恢复当前分组只改变所属字段，恢复全部必须确认且仍不保存', async () => {
-    const options = props({ settings: { ...defaultSettings, fontSize: 48, speed: 390, cursorWords: 17, pageColor: '#336699' } });
+    const options = props({ settings: { ...defaultSettings, cursorMode: 'pointer', fontSize: 48, speed: 390, cursorWords: 17, pageColor: '#336699' } });
     await render(<SettingsPanel {...options} />); await group('文字');
     await click('[data-reset="group"]');
     expect(container.querySelector('#font-size').value).toBe(String(defaultSettings.fontSize));
@@ -494,7 +494,8 @@ describe('设置可达性、草稿与隔离试听', () => {
   });
 
   it('指引线演示按阅读速度逐帧连续推进，不按整格跳动', async () => {
-    vi.useFakeTimers(); const options = props(); await render(<SettingsPanel {...options} />);
+    vi.useFakeTimers(); const options = props({ settings: { ...defaultSettings, cursorMode: 'pointer' } });
+    await render(<SettingsPanel {...options} />);
     const button = container.querySelector('.settings-preview-actions button');
     const line = container.querySelector('.preview-underline') as HTMLElement;
     await act(async () => button.click());
@@ -504,6 +505,19 @@ describe('设置可达性、草稿与隔离试听', () => {
     expect(Number.isInteger(first / 10)).toBe(false);
     await act(async () => { await vi.advanceTimersByTimeAsync(120); });
     expect(parseFloat(line.style.left)).toBeGreaterThan(first);
+    expect(options.onChange).not.toHaveBeenCalled();
+  });
+
+  it('默认留痕渐隐的演示按阅读速度逐帧增长，不按整格跳动', async () => {
+    vi.useFakeTimers(); const options = props(); await render(<SettingsPanel {...options} />);
+    const line = container.querySelector('.preview-underline') as HTMLElement;
+    await act(async () => container.querySelector('.settings-preview-actions button').click());
+    await act(async () => { await vi.advanceTimersByTimeAsync(120); });
+    const first = parseFloat(line.style.width);
+    expect(first).toBeGreaterThan(10);
+    expect(Number.isInteger(first / 10)).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(120); });
+    expect(parseFloat(line.style.width)).toBeGreaterThan(first);
     expect(options.onChange).not.toHaveBeenCalled();
   });
 
