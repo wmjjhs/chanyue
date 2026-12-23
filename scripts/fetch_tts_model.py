@@ -9,8 +9,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 URL = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-melo-tts-zh_en.tar.bz2'
-ARCHIVE_SHA256 = 'e58351ed7149f290a54534538badd4077cdbe6fddc964b24d0bee870415d1514'
-ARCHIVE_BYTES = 167006755
+ARCHIVE_SHA256 = '826530766943389dad1512371db97997f51676922039268178105d79b5db8217'
+ARCHIVE_BYTES = 167218472
 PREFIX = 'vits-melo-tts-zh_en/'
 MODEL_FILES = {
     'model.onnx': 170429550,
