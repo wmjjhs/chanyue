@@ -1,6 +1,6 @@
 // 版权所有：波哥
 import { describe, expect, it } from 'vitest';
-import { defaultSettings, MAX_READING_SPEED, progressOf, splitLines, validateSettings } from './model';
+import { defaultSettings, fonts, MAX_READING_SPEED, progressOf, splitLines, validateSettings } from './model';
 import { createDocument, glyphPosition, initialPosition, layoutDocument, pagination, pageTarget, readingMetrics, rowAtSource, sourcePosition } from './reading-layout';
 import { buildMotion, motionFrame, trailRange } from './reading-motion';
 import { decodeText, importBook } from './importer';
@@ -27,14 +27,26 @@ describe('阅读设置与进度', () => {
       .toEqual({ ...defaultSettings, speed: MAX_READING_SPEED });
     expect(validateSettings(null)).toEqual(defaultSettings);
   });
-  it('低运动设置默认温和且拒绝非法值，不影响既有阅读参数', () => {
-    expect(validateSettings(null)).toMatchObject({ peripheralFade: true, motionMode: 'paged', restReminder: false });
-    expect(validateSettings({ version: 2, motionMode: 'continuous', peripheralFade: false, restReminder: true }))
-      .toMatchObject({ motionMode: 'continuous', peripheralFade: false, restReminder: true });
+  it('低运动设置默认温和且拒绝非法值，渐隐已移除，不影响既有阅读参数', () => {
+    expect(validateSettings(null)).toMatchObject({ motionMode: 'paged', restReminder: false });
+    const legacy = validateSettings({ version: 2, motionMode: 'continuous', peripheralFade: true, restReminder: true });
+    expect(legacy).toMatchObject({ motionMode: 'continuous', restReminder: true });
+    expect(legacy).not.toHaveProperty('peripheralFade');
     expect(validateSettings({ motionMode: 'invalid', peripheralFade: 'yes', restReminder: 1 }))
-      .toMatchObject({ motionMode: 'paged', peripheralFade: true, restReminder: false });
+      .toMatchObject({ motionMode: 'paged', restReminder: false });
     const old = validateSettings({ version: 2, fontSize: 28, speed: 240, cursorWords: 1, maxLines: 6 });
     expect(old).toMatchObject({ fontSize: 28, speed: 240, cursorWords: 1, maxLines: 6 });
+  });
+  it('四种字体都可选，字体栈覆盖各平台真实字体', () => {
+    expect(Object.keys(fonts)).toEqual(['song', 'sans', 'kai', 'yahei']);
+    expect(fonts.yahei).toContain('Microsoft YaHei');
+    for (const stack of Object.values(fonts)) {
+      expect(stack).toMatch(/Noto (Serif|Sans) CJK SC/);
+      expect(stack).toMatch(/serif/);
+    }
+    expect(validateSettings({ version: 2, font: 'yahei' }).font).toBe('yahei');
+    expect(validateSettings({ font: 'unknown' }).font).toBe(defaultSettings.font);
+    expect(validateSettings({ version: 2, font: 'kai' }).font).toBe('kai');
   });
   it('手工翻页默认关闭、拒绝非法值，且只在定页模式下生效', () => {
     expect(validateSettings(null)).toMatchObject({ motionMode: 'paged', pageTurn: 'auto' });

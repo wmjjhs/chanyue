@@ -146,6 +146,8 @@ def assert_reader_layout(page):
         return [name,{x:r.x,y:r.y,width:r.width,height:r.height}];
     }))''')
     band = boxes['reading-band']
+    assert page.locator('.reading-band').evaluate("e=>getComputedStyle(e).maskImage") == 'none', '上下边缘渐隐已移除，首尾行应保持清晰'
+    assert page.locator('.reading-band').get_attribute('data-peripheral-fade') is None
     viewport = page.viewport_size
     controls = boxes['reader-controls']
     assert band['x'] >= 0 and band['y'] >= 0 and band['x'] + band['width'] <= viewport['width'] + 1

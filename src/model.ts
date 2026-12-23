@@ -30,7 +30,7 @@ export type Book = {
 
 export type Settings = {
   version: 2;
-  font: 'song' | 'sans' | 'kai';
+  font: 'song' | 'sans' | 'kai' | 'yahei';
   fontSize: number;
   textColor: string;
   lineColor: string;
@@ -60,16 +60,16 @@ export type Settings = {
   speechEngine: 'system' | 'neural';
   speechVoice: string;
   speechRules: string;
-  peripheralFade: boolean;
   motionMode: 'continuous' | 'paged';
   pageTurn: 'auto' | 'manual';
   restReminder: boolean;
 };
 
 export const fonts = {
-  song: '"Songti SC", "STSong", "SimSun", serif',
-  sans: '"PingFang SC", "Microsoft YaHei", sans-serif',
-  kai: '"Kaiti SC", "STKaiti", "KaiTi", serif',
+  song: '"Songti SC", "STSong", "SimSun", "Noto Serif CJK SC", "Noto Serif SC", "Source Han Serif SC", serif',
+  sans: '"PingFang SC", "Heiti SC", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", sans-serif',
+  kai: '"Kaiti SC", "STKaiti", "KaiTi", "LXGW WenKai", "Noto Serif CJK SC", serif',
+  yahei: '"Microsoft YaHei", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", "Heiti SC", sans-serif',
 };
 
 export const MAX_READING_SPEED = 1600;
@@ -86,7 +86,7 @@ export const defaultSettings: Settings = {
   trailFade: true, trailCurrent: 100, trailRecent: 65, trailMinimum: 25, trailFadeLines: 5, trailFadeDuration: 0.4,
   ambientEnabled: false, ambientSound: 'rain', ambientVolume: 20, ambientContinuePaused: true,
   speechEngine: 'system', speechVoice: '', speechRules: '',
-  peripheralFade: true, motionMode: 'paged', pageTurn: 'auto', restReminder: false,
+  motionMode: 'paged', pageTurn: 'auto', restReminder: false,
 };
 
 export const themes = [
@@ -135,7 +135,6 @@ export function validateSettings(value: unknown): Settings {
     speechEngine: v.speechEngine === 'neural' ? 'neural' : 'system',
     speechVoice: typeof v.speechVoice === 'string' && /^[\p{L}\p{N}._\- ]{0,120}$/u.test(v.speechVoice) ? v.speechVoice : '',
     speechRules: typeof v.speechRules === 'string' && v.speechRules.length <= 4000 ? v.speechRules : '',
-    peripheralFade: boolean(v.peripheralFade, defaultSettings.peripheralFade),
     motionMode: v.motionMode === 'paged' || v.motionMode === 'continuous' ? v.motionMode : defaultSettings.motionMode,
     pageTurn: v.pageTurn === 'manual' ? 'manual' : 'auto',
     restReminder: boolean(v.restReminder, defaultSettings.restReminder),

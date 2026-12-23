@@ -197,7 +197,7 @@ a { color: inherit; }
 .settings-section { padding: 22px 0 0; }
 .settings-section h3, .range-label { font-size: 12px; font-weight: 500; }
 .font-options { min-width: 0; margin: 12px 0 21px; padding: 0; border: 0; }
-.font-options-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.font-options-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 .font-options button { min-width: 0; padding: 12px 5px; background: #f7f8f2; border: 1px solid #e6e9dd; border-radius: 6px; color: #818a75; }
 .font-options button.selected { background: #eef2e6; border-color: #98aa84; color: #536c42; }
 .font-options strong { display: block; font-size: 19px; font-weight: 400; }
@@ -319,7 +319,6 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
 .reader-v2 .reader-book-name strong { display: block; max-width: 100%; font-size: 15px; letter-spacing: .8px; }
 .reading-workspace { flex: 1; min-height: 0; width: min(100% - 24px, 1080px); margin: 4px auto; display: flex; align-items: flex-start; justify-content: center; overflow: hidden; }
 .reader-v2 .multiline-band { position: relative; min-height: 0; max-width: 100%; border-radius: 10px; white-space: normal; line-height: 1; mask-image: none; -webkit-mask-image: none; border: 0; box-shadow: none; }
-.reader-v2 .multiline-band[data-peripheral-fade="true"] { mask-image: linear-gradient(to bottom, transparent 0%, #000 13%, #000 87%, transparent 100%); -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 13%, #000 87%, transparent 100%); }
 .reading-grid { position: relative; height: 100%; margin: 0 auto; }
 .reader-v2 .multiline-text { position: absolute; inset: 0; width: 100%; white-space: normal; letter-spacing: 0; will-change: transform; transform: translate3d(0, 0, 0); z-index: 2; }
 .reading-row { position: absolute; top: 0; left: 0; width: 100%; contain: layout style; }

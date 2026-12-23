@@ -163,6 +163,12 @@ def main():
                     assert abs(geometry['fontGap'] - 10) < 1 and abs(geometry['themeGap'] - (13 if width <= 760 else 15)) < 1, geometry
                     assert geometry['checkboxGap'] >= 8, geometry
                     assert geometry['checkboxAppearance'] == 'none' and geometry['sliderAppearance'] == 'none', geometry
+                    assert page.locator('#peripheral-fade').count() == 0, '上下边缘渐隐已移除'
+                    yahei = page.get_by_role('button', name='雅黑 端正清晰')
+                    expect(yahei).to_be_visible()
+                    yahei.click()
+                    expect(yahei).to_have_attribute('aria-pressed', 'true')
+                    assert 'Microsoft YaHei' in page.locator('.multiline-preview').evaluate('e=>getComputedStyle(e).fontFamily')
                     page.get_by_role('button', name='楷体 笔墨之间').click()
                     expect(page.get_by_role('button', name='楷体 笔墨之间')).to_have_attribute('aria-pressed', 'true')
                     slider = page.get_by_role('slider', name='字体大小')

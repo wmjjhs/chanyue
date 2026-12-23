@@ -92,7 +92,7 @@ const GROUP_FIELDS: Record<SettingGroup, readonly (keyof Settings)[]> = {
   typography: ['font', 'fontSize'], colors: ['textColor', 'lineColor', 'pageColor'],
   layout: ['layoutMode', 'density', 'maxLines'],
   guide: ['cursorMode', 'trailFade', 'cursorTransparent', 'cursorColor', 'cursorThickness', 'cursorWords', 'trailCurrent', 'trailRecent', 'trailMinimum', 'trailFadeLines', 'trailFadeDuration'],
-  rhythm: ['speed', 'sentenceMode', 'cursorRow', 'keepAwake', 'peripheralFade', 'motionMode', 'pageTurn', 'restReminder'],
+  rhythm: ['speed', 'sentenceMode', 'cursorRow', 'keepAwake', 'motionMode', 'pageTurn', 'restReminder'],
   ambient: ['ambientEnabled', 'ambientSound', 'ambientVolume', 'ambientContinuePaused'],
   speech: ['speechEngine', 'speechVoice', 'speechRules'],
 };
@@ -308,7 +308,7 @@ export function SettingsPanel({ settings: initialSettings, onChange, onClose, bo
       <input id="font-size" type="range" ref={updateRangeFill} min={MIN_FONT_SIZE} max="64" value={settings.fontSize} onChange={e => set('fontSize', Number(e.target.value))} />
       <div className="range-ends"><span>小</span><span>大</span></div>
       <fieldset className="font-options"><legend className="sr-only">字体类型</legend>
-        <div className="font-options-grid">{([['song', '宋体', '温润书卷'], ['sans', '黑体', '清晰简洁'], ['kai', '楷体', '笔墨之间']] as const).map(([key, name, description]) =>
+        <div className="font-options-grid">{([['song', '宋体', '温润书卷'], ['sans', '黑体', '清晰简洁'], ['kai', '楷体', '笔墨之间'], ['yahei', '雅黑', '端正清晰']] as const).map(([key, name, description]) =>
           <button type="button" key={key} className={settings.font === key ? 'selected' : ''} aria-pressed={settings.font === key} onClick={() => set('font', key)}><strong style={{ fontFamily: fonts[key] }}>{name}</strong><small>{description}</small></button>)}</div>
       </fieldset>
       <p className="field-note">Word 原字体与粗体优先保留；此处字体用于未指定原字体的文字。未安装时使用同类字体。字号仍保留原文大小比例。</p>
@@ -387,9 +387,7 @@ export function SettingsPanel({ settings: initialSettings, onChange, onClose, bo
       <p className="field-note">默认开启。一屏内文字完全静止，只有指引线随当前字移动，读完一屏才整体换页；此时「视线停留行」不生效。阅读速度和位置计算不变。取消勾选可回到原来的连续滚动。</p>
       <label className="transparent-setting"><input id="page-turn-manual" type="checkbox" disabled={settings.motionMode !== 'paged'} checked={settings.pageTurn === 'manual'} onChange={event => set('pageTurn', event.target.checked ? 'manual' : 'auto')} />读完一屏等点击再翻页</label>
       <p className="field-note">默认关闭，一屏读完自动换到下一屏。开启后页内仍按速度自动逐字推进，读完一屏停住，点正文、按空格或「前进一页」才继续；与句末暂停同时开启时取更早的边界。仅定页模式生效，不改变阅读位置与备份。</p>
-      <details className="settings-advanced"><summary>更多低运动选项 · 渐隐与久读提醒</summary>
-        <label className="transparent-setting"><input id="peripheral-fade" type="checkbox" checked={settings.peripheralFade} onChange={event => set('peripheralFade', event.target.checked)} />上下边缘渐隐</label>
-        <p className="field-note">视野边缘的文字淡淡隐去，减少周边视野接收到的移动信号；中间文字保持清晰，不改变阅读速度或位置。</p>
+      <details className="settings-advanced"><summary>更多低运动选项 · 久读提醒</summary>
         <label className="transparent-setting"><input id="rest-reminder" type="checkbox" checked={settings.restReminder} onChange={event => set('restReminder', event.target.checked)} />连续阅读 20 分钟后柔和提醒</label>
         <p className="field-note">默认关闭；不打断、不暂停、不打卡，提示 8 秒后自动消失，暂停阅读会重新计时。</p>
       </details>
