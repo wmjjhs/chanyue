@@ -734,6 +734,34 @@ def sample_anchor(page, duration=0):
     })''', duration)
 
 
+def assert_copy_text(page, engine):
+    """复制正文选区得到连续原文，不给每个绝对定位的字插换行。"""
+    page.set_viewport_size({'width': 390, 'height': 844})
+    upload(page, '复制测试.txt', '甲乙丙丁，戊己庚辛。\n第二段文字在这里。'.encode())
+    close_import(page)
+    page.get_by_role('button', name='阅读《复制测试》', exact=True).click()
+    select = '''n => {const spans=document.querySelector('.reading-row').querySelectorAll('.reading-glyph > span');
+        const r=document.createRange(); r.setStart(spans[0].firstChild,0); r.setEnd(spans[n].firstChild,1);
+        const s=getSelection(); s.removeAllRanges(); s.addRange(r); return s.toString();}'''
+    copy = '''() => {const dt=new DataTransfer(); const ev=new ClipboardEvent('copy',{clipboardData:dt,bubbles:true,cancelable:true});
+        document.dispatchEvent(ev); return {text:dt.getData('text/plain'), prevented:ev.defaultPrevented};}'''
+    assert '\n' in page.evaluate(select, 5), '浏览器默认选区应仍是逐字换行，以便验证拦截生效'
+    result = page.evaluate(copy)
+    assert result['prevented'] and result['text'] == '甲乙丙丁，戊', result
+    page.locator('.reader-settings').click()
+    setting_control(page, name='隐藏标点').click()
+    save_settings(page)
+    page.evaluate(select, 4)
+    result = page.evaluate(copy)
+    assert result['prevented'] and '\n' not in result['text'] and result['text'] == '甲乙丙丁，戊', result
+    page.evaluate('''() => {const el=document.createElement('span'); el.id='outside-copy'; el.textContent='界面文字'; document.body.append(el);
+        const r=document.createRange(); r.selectNodeContents(el); const s=getSelection(); s.removeAllRanges(); s.addRange(r);}''')
+    assert not page.evaluate(copy)['prevented'], '阅读区外的选区不应被拦截'
+    page.evaluate("() => document.querySelector('#outside-copy').remove()")
+    page.get_by_role('button', name='返回书架').click()
+    print(f'PASS {engine}: 复制正文选区得到连续原文，三种排版与阅读区外选区', flush=True)
+
+
 def assert_manual_page_turn(page, engine):
     """手工翻页：页内自动推进，读完一屏停住，点一下才换页。"""
     page.set_viewport_size({'width': 390, 'height': 844})
@@ -923,6 +951,7 @@ def main():
                 assert_trail_modes(page, engine.name)
                 assert_anchor_and_spacing(page, engine.name)
                 assert_manual_page_turn(page, engine.name)
+                assert_copy_text(page, engine.name)
                 assert not errors, errors
             except Exception:
                 page.screenshot(path=str(ARTIFACTS / f'{engine.name}-failure.png'))

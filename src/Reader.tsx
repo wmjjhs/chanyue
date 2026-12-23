@@ -51,6 +51,31 @@ export function sourceSelection(root: HTMLElement, selection: Selection | null, 
   return { start, end };
 }
 
+/** 隐藏标点等排版下，按选区覆盖的字形源位置取原文区间。 */
+function coveredSourceSpan(range: Range, root: HTMLElement, original: string): { start: number; end: number } | null {
+  let start = Infinity, end = 0;
+  for (const glyph of root.querySelectorAll<HTMLElement>('.reading-glyph[data-source]')) {
+    if (!range.intersectsNode(glyph)) continue;
+    const at = Number(glyph.dataset.source), value = glyph.textContent ?? '';
+    if (!Number.isInteger(at) || at < 0 || !value) return null;
+    start = Math.min(start, at); end = Math.max(end, at + value.length);
+  }
+  if (!Number.isFinite(start) || end <= start || end > original.length || !original.slice(start, end).trim()) return null;
+  return { start: Math.round(start), end: Math.round(end) };
+}
+
+/** 复制正文选区时写入原文：渲染层逐字绝对定位，浏览器默认会给每个字插换行。 */
+export function writeSelectionText(event: ClipboardEvent, root: HTMLElement | null, selection: Selection | null, original: string): boolean {
+  if (!root || !selection || selection.isCollapsed || !event.clipboardData) return false;
+  if (!root.contains(selection.anchorNode) || !root.contains(selection.focusNode)) return false;
+  let range: { start: number; end: number } | null = null;
+  try { range = sourceSelection(root, selection, original); }
+  catch { try { range = coveredSourceSpan(selection.getRangeAt(0), root, original); } catch { return false; } }
+  if (!range) return false;
+  event.clipboardData.setData('text/plain', original.slice(range.start, range.end));
+  return true;
+}
+
 export type ReadingPosition = Pick<Book, 'line' | 'offset' | 'character' | 'completed'>;
 type ListeningTrack = { to: number; speed: number; target: number; last: number | null };
 type Props = { book: Book; settings: Settings; onBack: () => void; onSettings: () => void; onQuickSettings?: (change: Partial<Pick<Settings, 'speed' | 'fontSize'>>) => void; onProgress: (position: ReadingPosition) => void; blocked: boolean; onBookState: (state: BookState) => Promise<void> };
@@ -395,6 +420,15 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
     document.addEventListener('selectionchange', selected);
     return () => document.removeEventListener('selectionchange', selected);
   }, [pause, sourceText]);
+  useEffect(() => {
+    const copying = (event: ClipboardEvent) => {
+      if (writeSelectionText(event, text.current, window.getSelection(), sourceText)) {
+        event.preventDefault(); setNotice('已复制所选原文');
+      }
+    };
+    document.addEventListener('copy', copying);
+    return () => document.removeEventListener('copy', copying);
+  }, [sourceText]);
   const copySelection = async () => {
     if (!selectedExcerpt) return;
     const value = sourceText.slice(selectedExcerpt.start, selectedExcerpt.end);

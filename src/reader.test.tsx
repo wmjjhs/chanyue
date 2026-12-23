@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import Reader, { sourceSelection } from './Reader';
+import Reader, { sourceSelection, writeSelectionText } from './Reader';
 import { defaultSettings } from './model';
 import { sampleBooks } from './samples';
 
@@ -611,6 +611,31 @@ describe('阅读方式、临时查看与选区安全', () => {
       range.setStart(emoji, 1); range.setEnd(emoji, 2); expect(() => sourceSelection(root, selection, original)).toThrow('不能拆开');
       expect(root.textContent).toBe('甲😀丙');
     } finally { selection.removeAllRanges(); root.remove(); }
+  });
+  it('复制正文选区写入连续原文，非正文选区不拦截', () => {
+    const original = '甲乙丙丁戊。', root = document.createElement('div'); document.body.append(root);
+    const add = (source, value) => { const glyph = document.createElement('span'); glyph.className = 'reading-glyph'; glyph.dataset.source = String(source); glyph.textContent = value; root.append(glyph); return glyph.firstChild; };
+    const nodes = [0, 1, 2, 3, 4, 5].map((at, index) => [at, original[index]] as const).map(([source, value]) => add(source, value));
+    const selection = window.getSelection(), range = document.createRange();
+    const event = new Event('copy', { cancelable: true }) as ClipboardEvent;
+    const written: string[] = [];
+    Object.defineProperty(event, 'clipboardData', { value: { setData: (type: string, value: string) => { if (type === 'text/plain') written.push(value); } } });
+    const outside = document.createElement('span'); outside.textContent = '界面文字'; document.body.append(outside);
+    try {
+      range.setStart(nodes[0], 0); range.setEnd(nodes[2], 1); selection.removeAllRanges(); selection.addRange(range);
+      expect(writeSelectionText(event, root, selection, original)).toBe(true);
+      expect(written).toEqual(['甲乙丙']);
+      // 模拟隐藏标点排版：字形源位置不连续时仍按覆盖区间写回连续原文。
+      (nodes[2] as Node).parentElement!.remove();
+      range.setStart(nodes[0], 0); range.setEnd(nodes[3], 1); selection.removeAllRanges(); selection.addRange(range);
+      expect(writeSelectionText(event, root, selection, original)).toBe(true);
+      expect(written).toEqual(['甲乙丙', '甲乙丙丁']);
+      range.setStart(outside.firstChild!, 0); range.setEnd(outside.firstChild!, 1); selection.removeAllRanges(); selection.addRange(range);
+      expect(writeSelectionText(event, root, selection, original)).toBe(false);
+      expect(written).toEqual(['甲乙丙', '甲乙丙丁']);
+      selection.removeAllRanges();
+      expect(writeSelectionText(event, root, selection, original)).toBe(false);
+    } finally { selection.removeAllRanges(); root.remove(); outside.remove(); }
   });
   it('常亮不支持时温和提示，不影响开始阅读', async () => {
     Object.defineProperty(navigator, 'wakeLock', { configurable: true, value: undefined });
