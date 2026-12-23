@@ -91,6 +91,25 @@ describe('阅读渲染器', () => {
     paged.renderer.dispose();
   });
 
+  it('统一字体开关生效时不再写入源字体，未开启时保留', () => {
+    const lines = ['春风又绿江南岸，明月何时照我还。'];
+    const documentModel = createDocument(lines, [{ start: 0, end: 4, scale: 1.5, bold: true, font: 'KaiTi' }]);
+    const metrics = readingMetrics(320, 320, defaultSettings, documentModel.maxScale);
+    const layout = layoutDocument(documentModel, metrics.columns, defaultSettings.layoutMode);
+    const motion = buildMotion(documentModel, layout, defaultSettings.cursorWords);
+    const render = (settings: Settings) => {
+      const container = document.createElement('div'), cursor = document.createElement('div');
+      document.body.append(container, cursor);
+      const renderer = new ReadingRenderer(container, cursor, documentModel, layout, metrics, settings);
+      renderer.paint(motionFrame(motion, 0));
+      const family = (container.querySelector('.reading-glyph') as HTMLElement).style.fontFamily;
+      renderer.dispose();
+      return family;
+    };
+    expect(render(defaultSettings)).toContain('KaiTi');
+    expect(render({ ...defaultSettings, overrideSourceFont: true })).toBe('');
+  });
+
   it('带粗体与源字体的正文同时渲染指针与留痕', () => {
     const lines = ['春风又绿江南岸，明月何时照我还。'];
     const documentModel = createDocument(lines, [{ start: 0, end: 4, scale: 1.5, bold: true, font: 'KaiTi' }]);

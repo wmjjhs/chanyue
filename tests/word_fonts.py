@@ -104,8 +104,21 @@ def main():
                     for font_button in ['黑体 清晰简洁','楷体 笔墨之间','宋体 温润书卷']:
                         page.get_by_role('button',name='阅读设置',exact=True).click()
                         page.get_by_role('button',name=font_button,exact=True).click();page.locator('#font-size').fill('24')
+                        page.locator('#override-source-font').uncheck()
                         save_settings(page)
                         assert_rendered(page,book,pairs);assert_reader_layout(page)
+                    # 统一字体开关：选字体后自动开启，原文字体让位给所选字体
+                    page.get_by_role('button',name='阅读设置',exact=True).click()
+                    page.get_by_role('button',name='雅黑 端正清晰').click()
+                    assert page.locator('#override-source-font').is_checked()
+                    save_settings(page)
+                    band_font=page.locator('.reading-band').evaluate('e=>getComputedStyle(e).fontFamily')
+                    for text,font,bold in pairs:
+                        offset=len('\n'.join(book['lines']).split(text)[0].encode('utf-16-le'))//2
+                        cell=page.locator(f'.reading-glyph[data-source="{offset}"] > span')
+                        assert cell.evaluate('e=>getComputedStyle(e).fontFamily')==band_font,(text,band_font)
+                    page.locator('.reader-settings').click();page.locator('#override-source-font').uncheck();save_settings(page)
+                    assert_rendered(page,book,pairs)
                     page.screenshot(path=str(ROOT/f'artifacts/word-fonts-{engine}-{native}.png'))
                     page.set_viewport_size({'width':844,'height':390});page.wait_for_timeout(250);assert_rendered(page,book,pairs)
                     page.set_viewport_size({'width':390,'height':844});page.wait_for_timeout(250)

@@ -37,6 +37,11 @@ describe('阅读设置与进度', () => {
     const old = validateSettings({ version: 2, fontSize: 28, speed: 240, cursorWords: 1, maxLines: 6 });
     expect(old).toMatchObject({ fontSize: 28, speed: 240, cursorWords: 1, maxLines: 6 });
   });
+  it('统一字体开关默认关闭且拒绝非法值', () => {
+    expect(validateSettings(null)).toMatchObject({ overrideSourceFont: false });
+    expect(validateSettings({ version: 2, overrideSourceFont: true }).overrideSourceFont).toBe(true);
+    expect(validateSettings({ overrideSourceFont: 'yes' }).overrideSourceFont).toBe(false);
+  });
   it('四种字体都可选，字体栈覆盖各平台真实字体', () => {
     expect(Object.keys(fonts)).toEqual(['song', 'sans', 'kai', 'yahei']);
     expect(fonts.yahei).toContain('Microsoft YaHei');

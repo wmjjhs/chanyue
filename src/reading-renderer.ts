@@ -48,7 +48,8 @@ export class ReadingRenderer {
       span.style.width = `${row.widths[index] * this.metrics.cellWidth}px`;
       span.style.fontSize = `${this.metrics.fontSize * this.document.scales[glyph]}px`;
       span.style.fontWeight = this.document.bold[glyph] ? '700' : '400';
-      span.style.fontFamily = sourceFontFamily(this.document.fonts[glyph]) ?? '';
+      // 用户主动统一字体时，空字符串继承阅读区所选字体；否则源字体优先。
+      span.style.fontFamily = this.settings.overrideSourceFont ? '' : sourceFontFamily(this.document.fonts[glyph]) ?? '';
       inner.style.fontWeight = span.style.fontWeight;
       span.style.alignItems = 'flex-end';
       span.style.paddingBottom = `${(this.metrics.lineHeight - this.metrics.maxFontSize) / 2}px`;

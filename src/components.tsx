@@ -89,7 +89,7 @@ type SettingGroup = typeof SETTING_GROUPS[number][0];
 // 仅当前应用会话内记忆，不写入用户设置或备份。
 let lastSettingGroup: SettingGroup = 'typography';
 const GROUP_FIELDS: Record<SettingGroup, readonly (keyof Settings)[]> = {
-  typography: ['font', 'fontSize'], colors: ['textColor', 'lineColor', 'pageColor'],
+  typography: ['font', 'overrideSourceFont', 'fontSize'], colors: ['textColor', 'lineColor', 'pageColor'],
   layout: ['layoutMode', 'density', 'maxLines'],
   guide: ['cursorMode', 'trailFade', 'cursorTransparent', 'cursorColor', 'cursorThickness', 'cursorWords', 'trailCurrent', 'trailRecent', 'trailMinimum', 'trailFadeLines', 'trailFadeDuration'],
   rhythm: ['speed', 'sentenceMode', 'cursorRow', 'keepAwake', 'motionMode', 'pageTurn', 'restReminder'],
@@ -309,9 +309,10 @@ export function SettingsPanel({ settings: initialSettings, onChange, onClose, bo
       <div className="range-ends"><span>小</span><span>大</span></div>
       <fieldset className="font-options"><legend className="sr-only">字体类型</legend>
         <div className="font-options-grid">{([['song', '宋体', '温润书卷'], ['sans', '黑体', '清晰简洁'], ['kai', '楷体', '笔墨之间'], ['yahei', '雅黑', '端正清晰']] as const).map(([key, name, description]) =>
-          <button type="button" key={key} className={settings.font === key ? 'selected' : ''} aria-pressed={settings.font === key} onClick={() => set('font', key)}><strong style={{ fontFamily: fonts[key] }}>{name}</strong><small>{description}</small></button>)}</div>
+          <button type="button" key={key} className={settings.font === key ? 'selected' : ''} aria-pressed={settings.font === key} onClick={() => { set('font', key); set('overrideSourceFont', true); }}><strong style={{ fontFamily: fonts[key] }}>{name}</strong><small>{description}</small></button>)}</div>
       </fieldset>
-      <p className="field-note">Word 原字体与粗体优先保留；此处字体用于未指定原字体的文字。未安装时使用同类字体。字号仍保留原文大小比例。</p>
+      <label className="transparent-setting"><input id="override-source-font" type="checkbox" checked={settings.overrideSourceFont} onChange={event => set('overrideSourceFont', event.target.checked)} />用所选字体统一正文</label>
+      <p className="field-note">选字体时自动开启，让导入的 Word／PDF 也按所选字体显示；关闭则恢复「原文字体优先」，原文字体与粗体层级仍保留。未安装的字体使用同类字体，字号仍保留原文大小比例。</p>
     </section>
     <section className="settings-section" {...panel('colors')}><h3>阅读配色</h3>
       <div className="theme-options">{themes.map(theme => <button key={theme.name} aria-label={theme.name} aria-pressed={settings.pageColor === theme.pageColor && settings.lineColor === theme.lineColor && settings.textColor === theme.textColor} onClick={() => setSettings(current => ({ ...current, textColor: theme.textColor, lineColor: theme.lineColor, pageColor: theme.pageColor }))}>

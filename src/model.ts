@@ -31,6 +31,7 @@ export type Book = {
 export type Settings = {
   version: 2;
   font: 'song' | 'sans' | 'kai' | 'yahei';
+  overrideSourceFont: boolean;
   fontSize: number;
   textColor: string;
   lineColor: string;
@@ -80,7 +81,7 @@ export const MAX_CURSOR_WORDS = 50;
 export const MAX_CURSOR_THICKNESS = 6;
 
 export const defaultSettings: Settings = {
-  version: 2, font: 'song', fontSize: 28, textColor: '#364032',
+  version: 2, font: 'song', overrideSourceFont: false, fontSize: 28, textColor: '#364032',
   lineColor: '#eff1e7', pageColor: '#f7f7f2', speed: 240, sentenceMode: false,
   maxLines: 30, density: 'legacy', keepAwake: false, layoutMode: 'semantic', cursorColor: '#7b9259', cursorTransparent: false, cursorThickness: 2, cursorWords: 1, cursorMode: 'pointer', cursorRow: 2,
   trailFade: true, trailCurrent: 100, trailRecent: 65, trailMinimum: 25, trailFadeLines: 5, trailFadeDuration: 0.4,
@@ -107,6 +108,7 @@ export function validateSettings(value: unknown): Settings {
   return {
     version: 2,
     font: v.font && Object.prototype.hasOwnProperty.call(fonts, v.font) ? v.font : defaultSettings.font,
+    overrideSourceFont: boolean(v.overrideSourceFont, defaultSettings.overrideSourceFont),
     fontSize: number(v.fontSize, MIN_FONT_SIZE, 64, defaultSettings.fontSize),
     speed: v.version === 2 ? number(v.speed, 30, MAX_READING_SPEED, defaultSettings.speed) : defaultSettings.speed,
     sentenceMode: boolean(v.sentenceMode, false),
