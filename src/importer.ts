@@ -7,11 +7,25 @@ import { MAX_CONTENTS, validateContents, type ContentsEntry } from './reading-to
 export const MAX_FILE_SIZE = 20 * 1024 * 1024;
 const MAX_TEXT = 2_000_000;
 
+const UNSUPPORTED_ENCODING = '不支持此文本编码，请将文件另存为 UTF-8 或 GB18030 后导入。';
+function looksLikeUtf16Le(bytes: Uint8Array): boolean {
+  if (bytes.length < 4 || bytes.length % 2) return false;
+  const sampled = Math.min(bytes.length, 4096);
+  let zeros = 0;
+  for (let index = 0; index < sampled; index++) if (bytes[index] === 0) zeros++;
+  return zeros / sampled > 0.25;
+}
 export function decodeText(bytes: Uint8Array): string {
   if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le').decode(bytes);
   if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder('utf-16be').decode(bytes);
   try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
-  catch { return new TextDecoder('gb18030', { fatal: true }).decode(bytes); }
+  catch {
+    try { return new TextDecoder('gb18030', { fatal: true }).decode(bytes); }
+    catch {
+      if (looksLikeUtf16Le(bytes)) return new TextDecoder('utf-16le').decode(bytes);
+      throw new Error(UNSUPPORTED_ENCODING);
+    }
+  }
 }
 
 export function extractDocx(bytes: Uint8Array): string {
@@ -105,7 +119,7 @@ export async function importBook(file: File, onStatus: (status: string) => void,
   if (file.size > MAX_FILE_SIZE) throw new Error('单个文件不能超过 20 MB，请拆分后导入。');
   const extension = file.name.split('.').pop()?.toLowerCase();
   if (extension === 'doc') throw new Error('旧版 .doc 暂不支持，请在 Word 中另存为 .docx 后导入。');
-  if (!['txt', 'docx', 'pdf'].includes(extension ?? '')) throw new Error('请选择 TXT、Word（.docx）或 PDF 文件。');
+  if (!['txt', 'docx', 'pdf'].includes(extension ?? '')) throw new Error('请选择 TXT、Word（.docx）或 PDF 文件；EPUB、MOBI、AZW 等电子书格式暂不支持，请先转换成 TXT 或 .docx 后导入。');
   onStatus(`正在读取 ${file.name}`);
   const bytes = new Uint8Array(await file.arrayBuffer());
   checkCancelled(signal);
@@ -115,9 +129,19 @@ export async function importBook(file: File, onStatus: (status: string) => void,
       const text = decodeText(bytes);
       if (text.length > MAX_TEXT) throw new Error('正文超过 200 万字，请拆分书籍后导入。');
       formatted = { lines: splitLines(text), typography: [] };
-    } else formatted = extension === 'docx' ? extractFormattedDocx(bytes) : await extractPdf(bytes, onStatus, signal);
+    } else if (extension === 'docx') {
+      checkCancelled(signal);
+      onStatus('正在解析 Word 正文…');
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      checkCancelled(signal);
+      formatted = extractFormattedDocx(bytes, () => signal?.aborted === true);
+      checkCancelled(signal);
+    } else formatted = await extractPdf(bytes, onStatus, signal);
   } catch (error) {
-    if (error instanceof Error && /zip|UTF|encoding|invalid pdf/i.test(error.message)) throw new Error('文件格式不正确或内容已损坏，请重新导出后导入。');
+    if (error instanceof Error) {
+      if (error.name === 'AbortError' || error.message === UNSUPPORTED_ENCODING) throw error;
+      if (/zip|invalid pdf|不是有效的 PDF|Word 文档已损坏/i.test(error.message)) throw new Error('文件格式不正确或内容已损坏，请重新导出后导入。');
+    }
     throw error;
   }
   checkCancelled(signal);

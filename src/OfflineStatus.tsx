@@ -7,6 +7,7 @@ export const BUILD_ID = import.meta.env.VITE_BUILD_ID ?? '本地预览';
 
 export function OfflineStatus({ waitWrites }: { waitWrites: () => Promise<void> }) {
   const native = Capacitor.isNativePlatform();
+  const desktop = !native && /Electron/i.test(navigator.userAgent);
   const supported = !native && import.meta.env.PROD && 'serviceWorker' in navigator;
   const [ready, setReady] = useState(native), [waiting, setWaiting] = useState(false), [later, setLater] = useState(false);
   const [busy, setBusy] = useState(false), [message, setMessage] = useState('');
@@ -69,7 +70,7 @@ export function OfflineStatus({ waitWrites }: { waitWrites: () => Promise<void> 
   };
   return <section className="offline-status" aria-label="版本与离线状态">
     <span>版本 {APP_VERSION} · 构建 {BUILD_ID}</span>
-    <p role="status">{native ? '安装版资源已内置，可离线阅读。' : !supported ? '开发预览不启用离线缓存。' : ready ? '离线资源已准备好。书库仍仅保存在本机，请定期备份。' : '正在准备离线资源…首次使用请保持联网。'}</p>
+    <p role="status">{native ? '安装版资源已内置，可离线阅读。' : desktop ? '桌面版资源随应用内置，无需联网；书库仍仅保存在本机，请定期备份。' : !supported ? '开发预览不启用离线缓存。' : ready ? '离线资源已准备好。书库仍仅保存在本机，请定期备份。' : '正在准备离线资源…首次使用请保持联网。'}</p>
     {supported && <button className="text-button" disabled={busy} onClick={() => void check()}>{busy ? '正在处理…' : '检查更新'}</button>}
     {waiting && !later && <div className="update-prompt"><p>发现新版本。将先检查保存状态，再更新页面；不会删除书库。</p><button className="secondary-button" disabled={busy} onClick={() => setLater(true)}>稍后</button><button className="primary-button" disabled={busy} onClick={() => void apply()}>保存后更新</button></div>}
     {message && <p role="status">{message}</p>}

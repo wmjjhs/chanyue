@@ -295,6 +295,22 @@ describe('设置面板与备份面板剩余分支', () => {
     expect(onChange.mock.calls[0][0].fontSize).toBe(40);
   });
 
+  it('应用并继续调整即时生效但不关闭面板，保存设置仍关闭', async () => {
+    const onChange = vi.fn(async () => {}), onClose = vi.fn();
+    await render(<SettingsPanel settings={defaultSettings} onChange={onChange} onClose={onClose} />);
+    await change(container.querySelector('#font-size'), '40');
+    await click('.settings-footer-actions button:nth-child(2)');
+    expect(onChange).toHaveBeenCalledOnce();
+    expect(onChange.mock.calls[0][0].fontSize).toBe(40);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(container.querySelector('.settings-hint').textContent).toContain('已应用，可继续调整');
+    await change(container.querySelector('#font-size'), '42');
+    await click('.settings-footer .primary-button');
+    expect(onChange).toHaveBeenCalledTimes(2);
+    expect(onChange.mock.calls[1][0].fontSize).toBe(42);
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it('预览使用真实字号且没有按窗口缩小文字', async () => {
     await render(<SettingsPanel settings={{ ...defaultSettings, fontSize: 48, cursorWords: 20 }} onChange={() => {}} onClose={() => {}} />);
     const preview = container.querySelector('.multiline-preview');
@@ -448,6 +464,10 @@ describe('设置可达性、草稿与隔离试听', () => {
     const options = props({ settings: { ...defaultSettings, cursorMode: 'pointer', fontSize: 48, speed: 390, cursorWords: 17, pageColor: '#336699' } });
     await render(<SettingsPanel {...options} />); await group('文字');
     await click('[data-reset="group"]');
+    expect(container.querySelector('.settings-reset-confirm')).toBeTruthy();
+    expect(document.activeElement.textContent).toBe('继续编辑');
+    expect(container.querySelector('#font-size').value).toBe('48');
+    await click('.settings-reset-confirm button:last-child');
     expect(container.querySelector('#font-size').value).toBe(String(defaultSettings.fontSize));
     expect(container.querySelector('#reading-speed').value).toBe('390');
     expect(container.querySelector('#cursor-words').value).toBe('17');

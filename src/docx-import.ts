@@ -51,8 +51,13 @@ function parse(bytes: Uint8Array): Document {
   return dom;
 }
 
-export function extractFormattedDocx(bytes: Uint8Array): FormattedText {
+export function extractFormattedDocx(bytes: Uint8Array, shouldCancel?: () => boolean): FormattedText {
   if (bytes[0] !== 0x50 || bytes[1] !== 0x4b) throw new Error('这不是有效的 DOCX 文件，请用 Word 重新另存为 .docx。');
+  let processed = 0;
+  const checkCancel = () => {
+    processed++;
+    if (processed % 5000 === 0 && shouldCancel?.()) throw new DOMException('已取消导入', 'AbortError');
+  };
   let expanded = 0;
   const files = unzipSync(bytes, { filter(file) {
     expanded += file.originalSize;
@@ -155,6 +160,7 @@ export function extractFormattedDocx(bytes: Uint8Array): FormattedText {
       return [slot, themeFont(ref?.theme, slot === 'cs' ? complexLanguage : style.eastAsiaLanguage) ?? ref?.name];
     }));
     for (const char of text) {
+      checkCancel();
       const complex = style.complex || /[\u0590-\u08ff\u0900-\u0dff\u0e00-\u0fff\ufb1d-\ufdff\ufe70-\ufeff]/u.test(char);
       const eastAsian = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff00-\uffef]/u.test(char) || (style.hint === 'eastAsia' && /[\u2000-\u206f]/u.test(char));
       const slot = complex ? 'cs' : eastAsian ? 'eastAsia' : char.codePointAt(0)! < 128 ? 'ascii' : 'hAnsi';
@@ -169,6 +175,7 @@ export function extractFormattedDocx(bytes: Uint8Array): FormattedText {
     }
   };
   for (const paragraph of Array.from(dom.getElementsByTagNameNS('*', 'p')).filter(node => isWord(node))) {
+    checkCancel();
     const paragraphStyle = resolve(attribute(child(child(paragraph, 'pPr'), 'pStyle'), 'val') ?? normal, base, 'paragraph');
     const level = headingLevel(paragraph);
     const startPiece = pieces.length;

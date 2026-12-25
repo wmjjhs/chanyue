@@ -200,11 +200,14 @@ function validateBackupHistory(value: unknown): BackupHistory {
   if (source.generatedKind === 'complete' || source.generatedKind === 'readable') result.generatedKind = source.generatedKind;
   return result;
 }
-export async function loadBackupHistory(): Promise<BackupHistory> {
+export async function loadBackupHistory(onWarning?: (message: string) => void): Promise<BackupHistory> {
   try {
     const raw = Capacitor.isNativePlatform() ? (await Preferences.get({ key: backupHistoryKey })).value : localStorage.getItem(backupHistoryKey);
     return validateBackupHistory(JSON.parse(raw ?? 'null'));
-  } catch { return {}; }
+  } catch {
+    onWarning?.('备份记录暂不可读，不代表未备份；请检查存储权限或稍后重新打开。');
+    return {};
+  }
 }
 export async function saveBackupHistory(value: BackupHistory): Promise<void> {
   const encoded = JSON.stringify(validateBackupHistory(value));

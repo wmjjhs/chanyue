@@ -14,7 +14,7 @@ export type SpeechOptions = {
   rules: PronunciationRule[];
 };
 export type SpeechVoice = { id: string; name: string };
-export type SpeechAvailability = { available: boolean; neural: boolean; voices: SpeechVoice[] };
+export type SpeechAvailability = { available: boolean; neural: boolean; voices: SpeechVoice[]; error?: string };
 export const defaultSpeechOptions: SpeechOptions = { engine: 'system', voice: '', rules: [] };
 export const emptySpeechAvailability: SpeechAvailability = { available: false, neural: false, voices: [] };
 
@@ -72,7 +72,7 @@ function safeVoices(value: unknown): SpeechVoice[] {
   return result;
 }
 
-/** 读取设备实际可用的离线音色；网页版或未实现插件时返回空结果，不联网、不发声。 */
+/** 读取设备实际可用的离线音色；网页版或插件未实现时返回空结果，检测异常时带 error 说明，不联网、不发声。 */
 export async function speechVoices(): Promise<SpeechAvailability> {
   if (!Capacitor.isNativePlatform()) return emptySpeechAvailability;
   try {
@@ -82,8 +82,11 @@ export async function speechVoices(): Promise<SpeechAvailability> {
       neural: result?.neural === true,
       voices: safeVoices(result?.voices),
     };
-  } catch {
-    return emptySpeechAvailability;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '';
+    // 插件明确未实现是「确实不可用」，返回空结果；其它异常只是检测失败，不能说成缺中文语音包。
+    if (/not implemented|unavailable|未实现|插件/i.test(message)) return emptySpeechAvailability;
+    return { ...emptySpeechAvailability, error: '检测失败，无法确认离线语音状态；这不代表缺少中文语音包，请重新检测或重启应用后重试。' };
   }
 }
 

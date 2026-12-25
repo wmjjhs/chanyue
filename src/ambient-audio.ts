@@ -14,6 +14,26 @@ const failureMessages = {
   playback: 'E07 音源启动失败', timeout: 'E08 音频准备超时',
 };
 type FailureCode = keyof typeof failureMessages;
+const failureActions: Record<FailureCode, string> = {
+  context: '音频引擎初始化失败，请关闭其它占用音频的应用后重试，仍失败请重启应用。',
+  resource: '本地音频资源缺失，请更新应用或重新安装后重试。',
+  response: '音频资源响应异常，请更新应用后重试；若持续出现请反馈错误码。',
+  data: '本地音频数据不完整，请更新应用或重新安装后重试。',
+  decode: '音频解码失败，请重启应用后重试，仍失败请更新应用。',
+  resume: '音频引擎未能启动，请点按页面后重试，并检查系统音量与音频权限。',
+  playback: '音源启动失败，请重试播放或重启应用。',
+  timeout: '音频准备超时，请检查本地资源后重试播放。',
+};
+/** 把 E01–E08 错误码转成可行动中文文案，并保留原始错误码与状态码便于反馈。 */
+export function ambientErrorMessage(code: string | null): string {
+  if (!code) return '';
+  const match = /^(E0[1-8])\b/.exec(code);
+  if (!match) return code;
+  const entry = (Object.entries(failureMessages) as [FailureCode, string][]).find(([, value]) => value.startsWith(match[1]));
+  const action = entry ? failureActions[entry[0]] : '环境音准备失败，请重试播放或重启应用。';
+  const status = /（状态(\d+)）/.exec(code);
+  return `${action}${status ? `（状态${status[1]}）` : ''}（错误码 ${match[1]}，反馈时请附上）`;
+}
 class AudioFailure extends Error {
   constructor(readonly code: FailureCode, readonly status?: number) { super(code); }
 }

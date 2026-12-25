@@ -107,12 +107,23 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
   const [modeOpen, setModeOpen] = useState(false), [modeTarget, setModeTarget] = useState<ReadingPreference['mode'] | null>(null);
   const [modeBusy, setModeBusy] = useState(false), [modeError, setModeError] = useState('');
   const modeInFlight = useRef(false);
-  const [notice, setNotice] = useState(''), [selectedExcerpt, setSelectedExcerpt] = useState<{ start: number; end: number } | null>(null);
+  const [notice, setNoticeState] = useState(''), [selectedExcerpt, setSelectedExcerpt] = useState<{ start: number; end: number } | null>(null);
+  const [selectionPaused, setSelectionPaused] = useState(false);
+  const [introNotice, setIntroNotice] = useState('');
+  const introTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showNotice = useCallback((message: string, duration = 8000) => {
+    if (noticeTimer.current) clearTimeout(noticeTimer.current);
+    noticeTimer.current = null;
+    setNoticeState(message);
+    if (message && duration > 0) noticeTimer.current = setTimeout(() => { noticeTimer.current = null; setNoticeState(''); }, duration);
+  }, []);
+  useEffect(() => () => { if (noticeTimer.current) clearTimeout(noticeTimer.current); }, []);
   const [initialExcerpt, setInitialExcerpt] = useState<{ start: number; end: number } | undefined>();
   const [copyText, setCopyText] = useState('');
   const accessibleText = useRef<HTMLParagraphElement>(null);
   const quickPanel = useRef<HTMLDivElement>(null), quickToggle = useRef<HTMLButtonElement>(null);
-  const gesture = useRef<{ x: number; y: number; started: number; moved: boolean } | null>(null);
+  const gesture = useRef<{ x: number; y: number; started: number; moved: boolean; swiped: boolean } | null>(null);
   const closeQuick = useCallback(() => {
     if (quickPanel.current?.contains(document.activeElement)) quickToggle.current?.focus({ preventScroll: true });
     setQuickOpen(false);
@@ -128,6 +139,8 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
   const lastStarted = useRef<{ id: number; at: number; words: number; rate: number } | null>(null);
   const lastSeek = useRef(0);
   const pageInput = useRef<HTMLInputElement>(null);
+  const moreButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (drawerOpen) pageInput.current?.focus({ preventScroll: true }); }, [drawerOpen]);
   const pageLabel = useRef<HTMLSpanElement>(null);
   const pageBadge = useRef<HTMLSpanElement>(null);
   const [playing, setPlaying] = useState(false);
@@ -157,6 +170,18 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
   const latest = useRef({ onProgress, documentModel, layout, metrics, motion, settings, sentences });
   latest.current = { onProgress, documentModel, layout, metrics, motion, settings, sentences };
   const hasWords = documentModel.words.length > 0;
+  // 手工翻页是默认值，首次进入阅读时说明一次，避免用户以为读完一屏后卡住了。
+  useEffect(() => {
+    if (!hasWords || settings.motionMode !== 'paged' || settings.pageTurn !== 'manual') return;
+    try {
+      if (localStorage.getItem('chanyue-manual-page-tip')) return;
+      localStorage.setItem('chanyue-manual-page-tip', '1');
+    } catch { return; }
+    setIntroNotice('定页阅读：读完一屏会停下，点正文、按空格 / →、左右滑动或点「前进一页」继续。');
+    introTimer.current = setTimeout(() => { introTimer.current = null; setIntroNotice(''); }, 12000);
+    return () => { if (introTimer.current) clearTimeout(introTimer.current); introTimer.current = null; };
+  }, [hasWords, settings.motionMode, settings.pageTurn]);
+  useEffect(() => { if (playing) { setSelectionPaused(false); setIntroNotice(''); } }, [playing]);
   const completed = !returnPoint && (listening ? speechState.completed : hasWords && position.current >= documentModel.words.length && manualSource.current === null);
   const pageCount = pagination(layout.rows.length, metrics.visibleLines, 0).total;
 
@@ -217,7 +242,7 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
       ? '已读完 · 愿这一刻的宁静，陪你走远一点'
       : `第 ${rowIndex + 1} 行 / 共 ${lines.rows.length} 行 · 第 ${word + 1} / ${doc.words.length} 字（不含标点）`;
     if (counter.current && counter.current.textContent !== label) counter.current.textContent = label;
-    const pageText = listeningRef.current
+    const pageText = !doc.words.length ? '没有可阅读的正文' : listeningRef.current
       ? spoken.active ? spoken.speaking ? '正在听书 · 按句同步' : '正在准备语音…' : spoken.completed ? '本书已听完' : '听书 · 暂停后从当前句重读'
       : `第 ${pages.current} / ${pages.total} 页`;
     if (pageLabel.current && pageLabel.current.textContent !== pageText) pageLabel.current.textContent = pageText;
@@ -363,7 +388,7 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
       if (position.current >= limit) {
         const atPageEnd = manualPage && position.current >= pageLimit && position.current < baseLimit;
         waitingPage.current = atPageEnd;
-        setPageNotice(atPageEnd ? '本屏已读完，点一下继续，或按空格 / →' : '');
+        setPageNotice(atPageEnd ? '本屏已读完，点一下继续，或按空格 / → / 左右滑动' : '');
         setRunning(false); persist(); return;
       }
       if (now - saved >= 1500) { persist(); saved = now; }
@@ -413,9 +438,9 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
       const selection = window.getSelection(), root = text.current;
       if (!root || !selection || selection.isCollapsed) { setSelectedExcerpt(null); return; }
       if (!root.contains(selection.anchorNode) && !root.contains(selection.focusNode)) { setSelectedExcerpt(null); return; }
-      if (playingRef.current) pause();
-      try { setSelectedExcerpt(sourceSelection(root, selection, sourceText)); setNotice(''); }
-      catch (error) { setSelectedExcerpt(null); setNotice(error instanceof Error ? error.message : '无法识别选区，请重新选择正文。'); }
+      if (playingRef.current) { pause(); setSelectionPaused(true); }
+      try { setSelectedExcerpt(sourceSelection(root, selection, sourceText)); showNotice(''); }
+      catch (error) { setSelectedExcerpt(null); showNotice(error instanceof Error ? error.message : '无法识别选区，请重新选择正文。'); }
     };
     document.addEventListener('selectionchange', selected);
     return () => document.removeEventListener('selectionchange', selected);
@@ -423,7 +448,7 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
   useEffect(() => {
     const copying = (event: ClipboardEvent) => {
       if (writeSelectionText(event, text.current, window.getSelection(), sourceText)) {
-        event.preventDefault(); setNotice('已复制所选原文');
+        event.preventDefault(); showNotice('已复制所选原文');
       }
     };
     document.addEventListener('copy', copying);
@@ -434,8 +459,8 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
     const value = sourceText.slice(selectedExcerpt.start, selectedExcerpt.end);
     try {
       if (!navigator.clipboard?.writeText) throw new Error('unavailable');
-      await navigator.clipboard.writeText(value); setNotice('已复制所选原文'); setCopyText('');
-    } catch { setNotice('无法自动复制，可在下方文本框中长按或选中复制。'); setCopyText(value); }
+      await navigator.clipboard.writeText(value); showNotice('已复制所选原文'); setCopyText('');
+    } catch { showNotice('无法自动复制，可在下方文本框中长按或选中复制。'); setCopyText(value); }
   };
   const keepAwake = (settings as Settings & { keepAwake?: boolean }).keepAwake === true;
   useEffect(() => {
@@ -445,13 +470,13 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
     const release = () => { generation++; const old = lock; lock = null; void old?.release().catch(() => {}); };
     const acquire = async () => {
       if (disposed || document.hidden || lock) return;
-      if (!navigator.wakeLock?.request) { setNotice('此设备不支持屏幕常亮，可在系统中调整自动锁屏；阅读不受影响。'); return; }
+      if (!navigator.wakeLock?.request) { showNotice('此设备不支持屏幕常亮，可在系统中调整自动锁屏；阅读不受影响。'); return; }
       const token = ++generation;
       try {
         const next = await navigator.wakeLock.request('screen');
         if (disposed || document.hidden || token !== generation) { await next.release(); return; }
         lock = next;
-      } catch { if (!disposed) setNotice('未能保持屏幕常亮，请检查省电或系统锁屏设置；阅读不受影响。'); }
+      } catch { if (!disposed) showNotice('未能保持屏幕常亮，请检查省电或系统锁屏设置；阅读不受影响。'); }
     };
     const visibility = () => { if (document.hidden) release(); else void acquire(); };
     void acquire();
@@ -580,7 +605,7 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
       if (listeningRef.current) {
         const next = { source: sentences[Math.max(0, sentenceIndex(sentences, source))]?.start ?? 0, completed: false, rate: speech.getSnapshot().rate };
         try { await onBookState({ listening: next }); }
-        catch { setNotice('听书位置未保存，仍可返回原阅读处；请重试。'); return false; }
+        catch { showNotice('听书位置未保存，仍可返回原阅读处；请重试。'); return false; }
         updateReturnPoint(null); speech.restore(next);
       } else updateReturnPoint(null);
       setReviewing(false); persist(); paint(); return true;
@@ -604,15 +629,21 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
     ambientAudio.start(latest.current.settings);
     setRunning(true);
   }, [pause, seek, setRunning, continueFromHere]);
-  const goToPage = useCallback((page: number) => {
+  const goToPage = useCallback((page: number): boolean => {
     const { layout: lines, metrics: m, documentModel: doc } = latest.current;
     const target = pageTarget(lines, m.visibleLines, page);
-    if (!target) return;
+    if (!target) return false;
     seek(target.position, doc.offsets[lines.rows[target.rowIndex].start]);
     waitingPage.current = false; setPageNotice('');
     if (pageInput.current) pageInput.current.value = '';
+    return true;
   }, [seek]);
   const step = useCallback((direction: number) => {
+    // 页尾等待时「前进一页」与 → 都表示继续推进，而不是跳到下一页页首并暂停。
+    if (waitingPage.current && !listeningRef.current) {
+      if (direction > 0) { void toggle(); return; }
+      waitingPage.current = false; setPageNotice('');
+    }
     if (listeningRef.current && !returnPointRef.current) { speech.step(direction); return; }
     const { layout: lines, metrics: m, documentModel: doc, sentences, settings: preferences } = latest.current;
     if (listeningRef.current || preferences.sentenceMode) {
@@ -625,26 +656,30 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
     const pages = pagination(lines.rows.length, m.visibleLines, currentRow());
     const next = Math.max(1, Math.min(pages.total, pages.current + direction));
     if (next !== pages.current) goToPage(next);
-  }, [goToPage, currentRow, seek]);
+  }, [goToPage, currentRow, seek, toggle]);
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if (quickOpen && event.key === 'Escape' && !blocked && toolsSource === null && practiceSource === null) { event.preventDefault(); closeQuick(); return; }
       if (focused && event.key === 'Escape' && !blocked && toolsSource === null && practiceSource === null) { event.preventDefault(); revealControls(); return; }
+      if (drawerOpen && event.key === 'Escape') { event.preventDefault(); setDrawerOpen(false); moreButton.current?.focus({ preventScroll: true }); return; }
       if (blocked || modeOpen || toolsSource !== null || practiceSource !== null || event.altKey || event.ctrlKey || event.metaKey) return;
       // 页尾等待时焦点常在播放按钮上，键盘守卫会拦掉空格和方向键；这里单独放行翻页手势。
       if (waitingPage.current && (event.code === 'Space' || event.key === 'ArrowRight' || event.key === 'ArrowLeft')) {
         event.preventDefault();
-        if (event.key === 'ArrowLeft') step(-1); else void toggle();
+        if (event.key === 'ArrowLeft') step(-1);
+        else if (event.key === 'ArrowRight') step(1);
+        else void toggle();
         return;
       }
-      if (event.target instanceof HTMLElement && event.target.closest('.reader-quick-panel,input,button,select,textarea,[contenteditable]')) return;
+      // 播放按钮等控件获得焦点后不应吞掉空格与方向键：这里只需避开输入类控件与快捷面板。
+      if (event.target instanceof HTMLElement && event.target.closest('.reader-quick-panel,input,select,textarea,[contenteditable]')) return;
       if (event.code === 'Space') { event.preventDefault(); toggle(); }
       if (event.key === 'ArrowLeft') { event.preventDefault(); step(-1); }
       if (event.key === 'ArrowRight') { event.preventDefault(); step(1); }
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [blocked, modeOpen, toolsSource, practiceSource, toggle, step, focused, revealControls, quickOpen, closeQuick]);
+  }, [blocked, modeOpen, toolsSource, practiceSource, toggle, step, focused, revealControls, quickOpen, closeQuick, drawerOpen]);
 
   const focusRunning = listening ? speechState.active : playing;
   const ink = readableInk(settings.pageColor);
@@ -659,6 +694,7 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
     <div className="reader-context-bar" hidden={focused}>
       {returnPoint && <div className="reader-preview-bar" role="region" aria-label="临时查看"><span>临时查看 · 原进度未改变</span><button disabled={continuing} onClick={returnFromTools}>返回阅读处</button><button disabled={continuing} onClick={() => void continueFromHere()}>{continuing ? '正在保存…' : '从这里继续'}</button></div>}
       {notice && <p className="reader-notice" role="status">{notice}</p>}
+      {selectionPaused && <p className="reader-notice" role="status">已暂停以便选择文字，选完点「开始」继续。</p>}
       {restNotice && <p className="reader-notice" role="status">{restNotice}</p>}
       {pageNotice && <p className="reader-notice" role="status">{pageNotice}</p>}
       {copyText && <label className="tools-manual-copy">手动复制所选文字<textarea readOnly value={copyText} rows={3} onFocus={event => event.currentTarget.select()} /><button onClick={() => setCopyText('')}>收起复制框</button></label>}
@@ -667,18 +703,28 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
     {focused && <><button ref={revealControl} className="focus-restore" aria-label="显示操作区" title="显示操作区（Esc）" onClick={revealControls}><SlidersHorizontal size={19} /><span className="sr-only">显示操作区</span></button>
       <button className="focus-play" aria-label={focusRunning ? '暂停' : '继续阅读'} title="点正文也可以暂停或继续" onClick={() => void toggle()}>{focusRunning ? <Pause size={22} fill="currentColor" /> : <Play size={22} fill="currentColor" />}<span className="sr-only">暂停或继续</span></button></>}
     {listening && speechState.error && <div className="listening-error" role="alert">{speechState.error}<button onClick={() => { revealControls(); void speech.start(); }}>重试听书</button></div>}
-    <main className="reading-workspace" ref={space} tabIndex={practiceSource !== null ? -1 : 0} aria-label="阅读正文，按 Enter 显示或收起快捷调整" style={{ position: 'relative', visibility: practiceSource !== null ? 'hidden' : undefined }} aria-hidden={practiceSource !== null}
+    <main className="reading-workspace" ref={space} tabIndex={practiceSource !== null ? -1 : 0} aria-label="阅读正文，点一下暂停、翻页或继续；Enter 显示快捷调整" style={{ position: 'relative', visibility: practiceSource !== null ? 'hidden' : undefined }} aria-hidden={practiceSource !== null}
       onPointerDown={event => {
         if (!event.isPrimary || event.button !== 0 || event.target instanceof Element && event.target.closest('.reader-quick-panel,button,input,select,textarea,a,[contenteditable]')) return;
-        gesture.current = { x: event.clientX, y: event.clientY, started: performance.now(), moved: false };
+        gesture.current = { x: event.clientX, y: event.clientY, started: performance.now(), moved: false, swiped: false };
       }}
       onPointerMove={event => { if (gesture.current && Math.hypot(event.clientX - gesture.current.x, event.clientY - gesture.current.y) > 10) gesture.current.moved = true; }}
-      onPointerUp={event => { if (gesture.current && (Math.hypot(event.clientX - gesture.current.x, event.clientY - gesture.current.y) > 10 || window.getSelection()?.toString())) gesture.current.moved = true; }}
+      onPointerUp={event => {
+        const touch = gesture.current;
+        if (!touch) return;
+        const dx = event.clientX - touch.x, dy = event.clientY - touch.y;
+        if (Math.hypot(dx, dy) > 10 || window.getSelection()?.toString()) touch.moved = true;
+        // 触屏左右滑动翻页；鼠标横向拖拽留给选区，不干扰复制。
+        if (event.pointerType !== 'mouse' && !window.getSelection()?.toString() && Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+          touch.swiped = true; touch.moved = true;
+          step(dx < 0 ? 1 : -1);
+        }
+      }}
       onPointerCancel={() => { if (gesture.current) gesture.current.moved = true; }}
       onClick={event => {
         if (event.target instanceof Element && event.target.closest('.reader-quick-panel,button,input,select,textarea,a,[contenteditable]')) return;
         const touch = gesture.current; gesture.current = null;
-        if (touch && (touch.moved || performance.now() - touch.started > 600)) return;
+        if (touch && (touch.swiped || touch.moved || performance.now() - touch.started > 600)) return;
         activateText();
       }}
       onKeyDown={event => { if (event.target === event.currentTarget && event.key === 'Enter') { event.preventDefault(); activateText(); } }}>
@@ -705,22 +751,30 @@ export default function Reader({ book, settings, onBack, onSettings, onQuickSett
         {reviewing && !playing && <p className="reader-review-status" role="status">已回到句首，点击开始继续</p>}
         <div className="reader-quick-actions"><button type="button" className="reader-quick-review" disabled={!sentences.length} onClick={reviewSentence}>回看一句</button><button type="button" onClick={closeQuick}>收起快捷调整</button></div>
       </div>}
+      {introNotice && <div className="reader-intro" role="status">{introNotice}</div>}
+      {pageNotice && <div className="reader-waiting" aria-hidden="true"><span className="reader-waiting-dot" /><strong>本屏已读完</strong><span>点一下继续，或按空格 / → / 左右滑动</span></div>}
+      {!hasWords && <p className="reading-empty" role="status">这本书没有可计数的文字（仅有标点或空白），请重新导入含正文的文件。</p>}
     </main>
     <div className="reading-under v2-controls" hidden={focused}>
       <div className="line-counter sr-only" ref={counter} aria-live={playing ? 'off' : 'polite'} />
       <div className="reader-progress" aria-hidden="true"><i ref={progressFill} /></div>
-      <button type="button" className="reader-more" aria-label="页码与跳转" aria-expanded={drawerOpen} aria-controls="reader-drawer" onClick={() => setDrawerOpen(value => !value)}><span ref={pageBadge}>页码</span><ChevronDown size={13} /></button>
+      <button type="button" ref={moreButton} className="reader-more" aria-label="页码与跳转" aria-expanded={drawerOpen} aria-controls="reader-drawer" onClick={() => setDrawerOpen(value => !value)}><span ref={pageBadge}>页码</span><ChevronDown size={13} /></button>
       <div className="reader-controls"><button className="step-button" ref={previousButton} aria-label={listening || settings.sentenceMode ? '回退一句' : '后退一页'} onClick={() => step(-1)}><SkipBack size={21} /><span className="sr-only">{listening || settings.sentenceMode ? '回退一句' : '后退一页'}</span></button><button className="play-button" disabled={!hasWords} aria-label={listening ? speechState.active ? '暂停听书' : completed ? '重新听书' : '开始听书' : playing ? '停止' : completed ? '重新阅读' : settings.sentenceMode ? '开始本句' : '开始'} onClick={toggle}>{playing ? <Pause size={21} fill="currentColor" /> : completed ? <RotateCcw size={21} /> : <Play size={21} fill="currentColor" />}<span>{listening ? speechState.active ? '暂停听书' : completed ? '重新听书' : '开始听书' : playing ? '停止' : completed ? '重新阅读' : settings.sentenceMode ? '开始本句' : '开始阅读'}</span></button><button className="step-button" ref={nextButton} aria-label={listening || settings.sentenceMode ? '前进一句' : '前进一页'} onClick={() => step(1)}><SkipForward size={21} /><span className="sr-only">{listening || settings.sentenceMode ? '前进一句' : '前进一页'}</span></button></div>
       <div className="reader-entry-actions">
         <button type="button" ref={quickToggle} className="reader-quick-toggle" aria-label="快捷调整" aria-expanded={quickOpen} aria-controls="reader-quick-panel" onClick={() => { if (quickOpen) closeQuick(); else setQuickOpen(true); }}>调整</button>
         <button type="button" className="reader-mode-entry" disabled={continuing} aria-label="阅读方式" aria-haspopup="dialog" onClick={openModes}><span>{listening ? '听书' : book.readingPreference?.mode === 'practice' ? '背诵' : '阅读'}</span><ChevronDown size={13} /><span className="sr-only">阅读方式</span></button>
       </div>
-      <form id="reader-drawer" className="page-navigation reader-drawer" aria-label="页码跳转" hidden={!drawerOpen} onSubmit={event => {
+      <form id="reader-drawer" className="page-navigation reader-drawer" aria-label="页码跳转" hidden={!drawerOpen} noValidate onSubmit={event => {
         event.preventDefault();
         const input = pageInput.current;
         if (!input) return;
-        goToPage(input.valueAsNumber);
-        input.blur();
+        const page = input.valueAsNumber;
+        if (!Number.isInteger(page) || page < 1 || page > pageCount) {
+          showNotice(pageCount ? `请输入 1 – ${pageCount} 之间的页码。` : '这本书没有可跳转的页码。');
+          return;
+        }
+        if (goToPage(page)) { setDrawerOpen(false); moreButton.current?.focus({ preventScroll: true }); }
+        else showNotice('该页码暂不可跳转，请换一个页码。');
       }}>
         <span ref={pageLabel} role="status" aria-live={playing && !listening ? 'off' : 'polite'} />
         <label htmlFor="reading-page" className="sr-only">跳转页码</label>

@@ -484,6 +484,7 @@ def assert_pagination(page, engine):
         open_page_drawer(page); page.get_by_label('跳转页码').fill(invalid)
         page.get_by_role('button', name='跳转', exact=True).click()
         assert position(page) == before
+        expect(page.locator('.reader-notice')).to_contain_text('请输入 1 –')
         open_page_drawer(page); assert not page.get_by_label('跳转页码').evaluate('(e)=>e.checkValidity()')
     open_page_drawer(page); page.get_by_label('跳转页码').fill(str(total))
     page.get_by_role('button', name='跳转', exact=True).click()
@@ -781,10 +782,32 @@ def assert_manual_page_turn(page, engine):
     page.wait_for_timeout(700)
     assert float(band.get_attribute('data-position')) == pos_at_stop and first_row() == rows_at_stop
     assert page.get_by_role('button', name='开始', exact=True).is_visible()
+    expect(page.locator('.reader-waiting')).to_be_visible()
+    assert page.locator('.reader-waiting').evaluate('(e)=>getComputedStyle(e).pointerEvents') == 'none'
     page.keyboard.press('Space')
     expect(page.locator('.reader-context-bar')).not_to_contain_text('本屏已读完')
     page.wait_for_timeout(600)
     assert first_row() > rows_at_stop and float(band.get_attribute('data-position')) > pos_at_stop
+    # 等待态下「前进一页」与空格语义一致：继续推进，而不是跳到页首并暂停。
+    expect(page.locator('.reader-context-bar')).to_contain_text('本屏已读完', timeout=20000)
+    rows_before_step = first_row()
+    page.get_by_role('button', name='前进一页').click()
+    expect(page.locator('.reader-waiting')).to_have_count(0)
+    page.wait_for_timeout(600)
+    assert first_row() > rows_before_step
+    # 触屏左右滑动翻页：左滑继续，右滑回退且不误触暂停/快捷面板。
+    expect(page.locator('.reader-context-bar')).to_contain_text('本屏已读完', timeout=20000)
+    rows_before_swipe = first_row()
+    page.evaluate('''(dx) => {const el=document.querySelector('.reading-workspace');const r=el.getBoundingClientRect();
+      const x=r.left+r.width/2,y=r.top+r.height/2;
+      const base={bubbles:true,cancelable:true,pointerType:'touch',isPrimary:true,button:0,buttons:1};
+      el.dispatchEvent(new PointerEvent('pointerdown',{...base,clientX:x,clientY:y}));
+      el.dispatchEvent(new PointerEvent('pointermove',{...base,clientX:x+dx/2,clientY:y}));
+      el.dispatchEvent(new PointerEvent('pointerup',{...base,clientX:x+dx,clientY:y,buttons:0}));
+      el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,clientX:x+dx,clientY:y}));}''', -120)
+    page.wait_for_timeout(600)
+    assert first_row() > rows_before_swipe
+    assert page.locator('#reader-quick-panel').count() == 0
     page.get_by_role('button', name='返回书架').click()
 
 

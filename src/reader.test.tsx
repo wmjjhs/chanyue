@@ -637,6 +637,53 @@ describe('阅读方式、临时查看与选区安全', () => {
       expect(writeSelectionText(event, root, selection, original)).toBe(false);
     } finally { selection.removeAllRanges(); root.remove(); outside.remove(); }
   });
+  it('默认手工翻页只在首次进入时说明一次', async () => {
+    localStorage.removeItem('chanyue-manual-page-tip');
+    await renderReader();
+    expect(container.textContent).toContain('定页阅读：读完一屏会停下');
+    expect(localStorage.getItem('chanyue-manual-page-tip')).toBe('1');
+    await act(async () => { root.unmount(); root = createRoot(container); });
+    await renderReader();
+    expect(container.textContent).not.toContain('定页阅读：读完一屏会停下');
+    localStorage.removeItem('chanyue-manual-page-tip');
+  });
+  it('播放按钮持有焦点时空格仍可暂停，按钮不再吞掉阅读快捷键', async () => {
+    await renderReader();
+    await click('.play-button');
+    expect(container.querySelector('.play-button').getAttribute('aria-label')).toBe('停止');
+    const button = container.querySelector('.play-button'); button.focus();
+    await act(async () => { button.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true })); });
+    expect(container.querySelector('.play-button').getAttribute('aria-label')).toBe('开始');
+  });
+  it('触屏横向滑动被识别为翻页手势，不误触点击正文的快捷面板', async () => {
+    await renderReader();
+    const pointer = (type, x, buttons) => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: 200, button: 0, buttons });
+      Object.defineProperties(event, { pointerType: { value: 'touch' }, isPrimary: { value: true } });
+      return event;
+    };
+    await act(async () => {
+      const el = container.querySelector('.reading-workspace');
+      el.dispatchEvent(pointer('pointerdown', 200, 1));
+      el.dispatchEvent(pointer('pointermove', 140, 1));
+      el.dispatchEvent(pointer('pointerup', 80, 0));
+      el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: 80, clientY: 200 }));
+    });
+    expect(container.querySelector('#reader-quick-panel')).toBeFalsy();
+  });
+  it('空正文给出可见空态与明确页码文案，越界页码给出应用内提示', async () => {
+    await renderReader({ book: { ...sampleBooks[0], lines: ['。'] } });
+    expect(container.querySelector('.reading-empty')).toBeTruthy();
+    expect(container.querySelector('.reader-more').textContent).toContain('没有可阅读的正文');
+    await act(async () => { root.unmount(); root = createRoot(container); });
+    await renderReader();
+    const input = container.querySelector('#reading-page');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '999');
+      container.querySelector('.page-navigation').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(container.textContent).toContain('请输入 1 –');
+  });
   it('常亮不支持时温和提示，不影响开始阅读', async () => {
     Object.defineProperty(navigator, 'wakeLock', { configurable: true, value: undefined });
     await renderReader({ book: small, settings: { ...defaultSettings, keepAwake: true } });

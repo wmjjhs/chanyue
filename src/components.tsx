@@ -1,6 +1,6 @@
 // 版权所有：波哥
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { ambientAudio, AmbientAudio, ambientNames } from './ambient-audio';
+import { ambientAudio, AmbientAudio, ambientErrorMessage, ambientNames } from './ambient-audio';
 import { trailOpacity } from './trail-fade';
 import { createSystemSpeech, speechVoices, emptySpeechAvailability, type SpeechAvailability, type SpeechDriver } from './system-speech';
 import { diagnosePronunciationRules, parsePronunciationRules, MAX_PRONUNCIATION_RULES } from './speech-text';
@@ -102,20 +102,32 @@ const guideModeOf = (value: Settings): GuideMode => value.cursorMode === 'pointe
 const withGuideMode = (value: Settings, mode: GuideMode): Settings =>
   mode === 'follow' ? { ...value, cursorMode: 'pointer' } : { ...value, cursorMode: 'trail', trailFade: mode === 'fade' };
 const GUIDE_MODES = [['follow', '跟随', '走过不留'], ['trail', '留痕', '读过留线'], ['fade', '留痕·渐隐', '越往前越淡']] as const;
+/** 复用环境音层导出的 E01–E08 可行动文案；原始错误码与状态码另放在折叠详情里供反馈。 */
+const ambientActionMessage = (error: string | null) => ambientErrorMessage(error) || '音频异常';
+/** 恢复渐隐默认前的草稿快照，用于撤销且只回滚渐隐字段。 */
+type FadeDraft = Pick<Settings, 'cursorMode' | 'trailFade' | 'trailCurrent' | 'trailRecent' | 'trailMinimum' | 'trailFadeLines' | 'trailFadeDuration'>;
+const fadeDraftOf = (value: Settings): FadeDraft => ({
+  cursorMode: value.cursorMode, trailFade: value.trailFade, trailCurrent: value.trailCurrent,
+  trailRecent: value.trailRecent, trailMinimum: value.trailMinimum,
+  trailFadeLines: value.trailFadeLines, trailFadeDuration: value.trailFadeDuration,
+});
 
 export function SettingsPanel({ settings: initialSettings, onChange, onClose, bookSpecific = false, onBackup, readingMode }: {
   settings: Settings; onChange: (settings: Settings) => void | Promise<void>; onClose: () => void; bookSpecific?: boolean;
   onBackup?: () => void; readingMode?: ReadingPreference['mode'];
 }) {
   const [settings, setSettings] = useState<Settings>(initialSettings);
+  const [saved, setSaved] = useState<Settings>(initialSettings);
   const [activeGroup, setActiveGroup] = useState<SettingGroup>(lastSettingGroup);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [confirmResetGroup, setConfirmResetGroup] = useState(false);
   const [leaveForBackup, setLeaveForBackup] = useState(false);
   const [notice, setNotice] = useState('');
   const [saving, setSaving] = useState(false);
+  const [fadeUndo, setFadeUndo] = useState<FadeDraft | null>(null);
   const tabsId = useId();
-  const dirty = JSON.stringify(settings) !== JSON.stringify(initialSettings);
+  const dirty = JSON.stringify(settings) !== JSON.stringify(saved);
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => setSettings(current => validateSettings({ ...current, [key]: value }));
   const guideMode = guideModeOf(settings);
   const chooseGuideMode = (mode: GuideMode) => setSettings(current => validateSettings(withGuideMode(current, mode)));
@@ -123,14 +135,26 @@ export function SettingsPanel({ settings: initialSettings, onChange, onClose, bo
   const groupLabel = SETTING_GROUPS.find(([key]) => key === activeGroup)![1];
   const resetGroup = () => {
     setSettings(current => validateSettings({ ...current, ...Object.fromEntries(GROUP_FIELDS[activeGroup].map(key => [key, defaultSettings[key]])) }));
-    setNotice(`已恢复「${groupLabel}」默认值，尚未保存；其他分组未改变。`);
+    setNotice(`已恢复「${groupLabel}」默认（仅本分组），尚未保存；其他分组未改变。`);
+  };
+  const restoreFadeDefaults = () => {
+    setFadeUndo(fadeDraftOf(settings));
+    setSettings(current => validateSettings({ ...current, cursorMode: 'trail', trailFade: true, trailCurrent: 100, trailRecent: 65, trailMinimum: 25, trailFadeLines: 5, trailFadeDuration: 0.4 }));
+  };
+  const undoFadeDefaults = () => {
+    if (fadeUndo) setSettings(current => validateSettings({ ...current, ...fadeUndo }));
+    setFadeUndo(null);
   };
   const finishClose = (backup = false) => { stopPreviews(); onClose(); if (backup) onBackup?.(); };
   const discard = () => { if (saving) return; if (dirty) { stopPreviews(); setLeaveForBackup(false); setConfirmDiscard(true); return; } finishClose(); };
   const openBackup = () => { stopPreviews(); if (dirty) { setLeaveForBackup(true); setConfirmDiscard(true); } else finishClose(true); };
-  const save = async () => {
-    stopPreviews(); setSaving(true); setNotice('正在保存设置…');
-    try { await onChange(settings); finishClose(); }
+  const save = async (close: boolean) => {
+    stopPreviews(); setSaving(true); setNotice(close ? '正在保存设置…' : '正在应用设置…');
+    try {
+      await onChange(settings);
+      setSaved(settings);
+      if (close) finishClose(); else setNotice('已应用，可继续调整');
+    }
     catch { setNotice('设置未保存，请重试；你的修改仍保留在这里。'); }
     finally { setSaving(false); }
   };
@@ -164,12 +188,17 @@ export function SettingsPanel({ settings: initialSettings, onChange, onClose, bo
     };
   }, []);
   const [availability, setAvailability] = useState<SpeechAvailability>(emptySpeechAvailability);
-  useEffect(() => {
-    let alive = true;
-    void speechVoices().then(value => { if (alive) setAvailability(value); });
-    return () => { alive = false; };
+  const [checkingVoices, setCheckingVoices] = useState(false);
+  const detectVoices = useCallback(async () => {
+    setCheckingVoices(true);
+    try { setAvailability(await speechVoices()); }
+    catch { setAvailability({ ...emptySpeechAvailability, error: '检测失败，无法确认离线语音状态；这不代表缺少中文语音包，请重新检测或重启应用后重试。' }); }
+    finally { setCheckingVoices(false); }
   }, []);
+  useEffect(() => { void detectVoices(); }, [detectVoices]);
   const neuralReady = availability.neural;
+  // 检测异常时优先读 error（可选字段），不要据此误判成「缺少中文语音包」。
+  const availabilityError = availability.error ?? '';
   const missingVoice = Boolean(settings.speechVoice) && !availability.voices.some(voice => voice.id === settings.speechVoice);
   const ruleDiagnosis = diagnosePronunciationRules(settings.speechRules);
   const updateRangeFill = (input: HTMLInputElement | null) => {
@@ -180,7 +209,8 @@ export function SettingsPanel({ settings: initialSettings, onChange, onClose, bo
   };
   const audioState = useSyncExternalStore(ambientAudio.subscribe, ambientAudio.getSnapshot);
   const audioError = useSyncExternalStore(ambientAudio.subscribe, ambientAudio.getError);
-  const audioMessages = { idle: '开始阅读后按偏好播放', loading: '正在准备本地环境音…', playing: '环境音播放中', paused: '环境音已暂停或静音', interrupted: '声音被系统中断，请重新点击开始阅读', error: `暂时无法播放声音：${audioError ?? '音频异常'}。可重新点击开始阅读；若仍失败，请反馈此错误码。不影响阅读。` };
+  const audioMessages = { idle: '开始阅读后按偏好播放', loading: '正在准备本地环境音…', playing: '环境音播放中', paused: '环境音已暂停或静音', interrupted: '声音被系统中断，请重新点击开始阅读', error: `暂时无法播放声音：${ambientActionMessage(audioError)}。可重新点击开始阅读或点「重试环境音」；仍失败请按文案提示处理并反馈错误码，不影响阅读。` };
+  const retryAmbient = () => { ambientAudio.stopSession(true); ambientAudio.start(settings); };
 
   // 试听使用独立实例；不配置阅读会话、不改变草稿开关或阅读进度。
   const [previewAudio] = useState(() => new AmbientAudio());
@@ -286,10 +316,10 @@ export function SettingsPanel({ settings: initialSettings, onChange, onClose, bo
         <span className="preview-window">{Array.from('把目光留在此刻从容读').map((glyph, i) => <span key={i}>{glyph}</span>)}<i ref={previewLine} className="preview-underline" aria-hidden="true" style={{ height: settings.cursorThickness, left: 0, right: 'auto', width: guideMode === 'follow' ? `${previewWords * 10}%` : '65%', background: settings.cursorTransparent ? 'transparent' : settings.cursorColor }} /></span>
         <span className={settings.layoutMode === 'semantic' ? 'preview-paragraph' : ''}>{settings.layoutMode === 'plain' ? '一字一句从容读下去' : '一字一句，从容读下去。'}</span>
       </div>
-      <span style={{ color: settings.textColor }}>{guideMode === 'follow' ? `跟随 · ${settings.cursorWords} 字` : guideMode === 'fade' ? '留痕渐隐 · 越往前越淡' : '留痕 · 读过留线'} · {settings.cursorThickness} px{guideMode === 'follow' && settings.cursorWords > previewWords && ' · 预览仅示意10字'}</span>
+      <span style={{ color: settings.textColor }}>{guideMode === 'follow' ? `跟随 · ${settings.cursorWords} 字` : guideMode === 'fade' ? `留痕渐隐 · 跨度 ${settings.trailFadeLines} 行 · 最淡 ${settings.trailMinimum}%` : '留痕 · 读过留线'} · {settings.cursorThickness} px{guideMode === 'follow' && settings.cursorWords > previewWords && ' · 预览仅示意10字'}</span>
     </div>
     <div className="settings-preview-actions"><button type="button" className="text-button" disabled={reducedMotion || settings.cursorTransparent} aria-pressed={demo} onClick={() => setDemo(value => !value)}>{demo ? '停止演示' : '演示指引线'}</button>{reducedMotion && <span className="field-note">已遵循系统减少动态效果，显示静态预览。</span>}</div>
-    <p className="field-note">预览按实际字号显示，不缩小字号；宽度不足时可横向滚动查看。</p>
+    <p className="field-note">字号与行距为示意，实际阅读按屏幕高度自动适配；预览不缩小字号，宽度不足时可横向滚动查看。</p>
     <p className="settings-scope"><strong>{bookSpecific ? '本书' : '新书默认'}</strong> · 字号、速度、句末暂停　<strong>全部书籍</strong> · 其余设置</p>
     <nav className="settings-groups" role="tablist" aria-label="设置分组">
       {SETTING_GROUPS.map(([key, label], index) => <button type="button" key={key} id={`${tabsId}-${key}-tab`} role="tab" aria-controls={`${tabsId}-${key}-panel`} aria-selected={activeGroup === key} tabIndex={activeGroup === key ? 0 : -1} className={activeGroup === key ? 'active' : ''} onClick={() => selectGroup(key)} onKeyDown={event => {
@@ -315,9 +345,14 @@ export function SettingsPanel({ settings: initialSettings, onChange, onClose, bo
       <p className="field-note">选字体时自动开启，让导入的 Word／PDF 也按所选字体显示；关闭则恢复「原文字体优先」，原文字体与粗体层级仍保留。未安装的字体使用同类字体，字号仍保留原文大小比例。</p>
     </section>
     <section className="settings-section" {...panel('colors')}><h3>阅读配色</h3>
-      <div className="theme-options">{themes.map(theme => <button key={theme.name} aria-label={theme.name} aria-pressed={settings.pageColor === theme.pageColor && settings.lineColor === theme.lineColor && settings.textColor === theme.textColor} onClick={() => setSettings(current => ({ ...current, textColor: theme.textColor, lineColor: theme.lineColor, pageColor: theme.pageColor }))}>
-        <span style={{ background: theme.pageColor, color: theme.textColor }}><span style={{ background: theme.lineColor }}>文</span>{settings.pageColor === theme.pageColor && <Check size={12} />}</span>{theme.name}
-      </button>)}</div>
+      <div className="theme-options">{themes.map(theme => {
+        const matched = settings.pageColor === theme.pageColor && settings.lineColor === theme.lineColor && settings.textColor === theme.textColor;
+        return <button key={theme.name} aria-label={theme.name} aria-pressed={matched} onClick={() => setSettings(current => ({ ...current, textColor: theme.textColor, lineColor: theme.lineColor, pageColor: theme.pageColor }))}>
+          <span style={{ background: theme.pageColor, color: theme.textColor }}><span style={{ background: theme.lineColor }}>文</span>{matched && <Check size={12} />}</span>{theme.name}
+        </button>;
+      })}</div>
+      {!themes.some(theme => settings.pageColor === theme.pageColor && settings.lineColor === theme.lineColor && settings.textColor === theme.textColor)
+        && <p className="field-note">自定义配色：当前三色未与任一主题完全一致，主题按钮不会打勾；点上方主题可一次套用整套配色。</p>}
       <details className="settings-advanced"><summary>高级 · 精细颜色</summary><div className="color-options">{([['textColor', '文字颜色'], ['lineColor', '文字背景'], ['pageColor', '页面背景']] as const).map(([key, label]) =>
         <label key={key}><span>{label}</span><div><input type="color" aria-label={label} value={settings[key]} onChange={e => set(key, e.target.value)} /><code>{settings[key].toUpperCase()}</code></div></label>)}
       </div></details>
@@ -367,14 +402,16 @@ export function SettingsPanel({ settings: initialSettings, onChange, onClose, bo
             <label className="range-label" htmlFor="trailRecent">刚读完线浓度<output>{settings.trailRecent}%</output></label><input id="trailRecent" type="range" ref={updateRangeFill} min="0" max={settings.trailCurrent} step="1" value={settings.trailRecent} onChange={e => set('trailRecent', Number(e.target.value))} />
             <label className="range-label" htmlFor="trail-fade-duration">换行渐变时间<output>{settings.trailFadeDuration.toFixed(1)} <small>秒</small></output></label><input id="trail-fade-duration" type="range" ref={updateRangeFill} min="0" max="1" step="0.1" value={settings.trailFadeDuration} onChange={e => set('trailFadeDuration', Number(e.target.value))} />
             <p className="field-note">跨到下一行时浓度渐变所用的秒数，不是线消失的时间；暂停时冻结，不改变阅读速度。</p>
+            <p className="field-note">浓度依次不增：降低当前线浓度会连带压低刚读完线浓度与远处线条清晰度；跨度=从上一行向前多少行达到最淡。</p>
           </fieldset>
-          <button className="text-button" onClick={() => setSettings(current => validateSettings({ ...current, cursorMode: 'trail', trailFade: true, trailCurrent: 100, trailRecent: 65, trailMinimum: 25, trailFadeLines: 5, trailFadeDuration: 0.4 }))}>恢复渐隐默认</button>
+          <button className="text-button" onClick={restoreFadeDefaults}>恢复渐隐默认</button>
+          {fadeUndo && <p className="field-note" role="status">已恢复渐隐默认，尚未保存。<button type="button" className="text-button" onClick={undoFadeDefaults}>撤销本次恢复</button></p>}
         </>}</div>
       </details>
     </section>
     <section className="settings-section" {...panel('rhythm')}><h3>阅读节奏</h3>
       <div className="layout-options" role="group" aria-label="阅读节奏预设"><button type="button" aria-pressed={!settings.sentenceMode} disabled={readingMode === 'reciting'} onClick={() => set('sentenceMode', false)}>连续念诵<small>连续推进，不在句末停顿</small></button><button type="button" aria-pressed={settings.sentenceMode} disabled={readingMode === 'reciting'} onClick={() => set('sentenceMode', true)}>逐句停顿<small>每句读完等你继续</small></button></div>
-      <p className="field-note">预设只调整句末暂停，不切换本书阅读方式，也不自动发声。</p>
+      <p className="field-note">上面两个预设与下方「按句推进，句末暂停」是同一开关，切换任一个都会同步选中状态，不会叠加生效；只调整句末暂停，不切换本书阅读方式，也不自动发声。</p>
       <label className="range-label" htmlFor="reading-speed">阅读速度 <output>{settings.speed} <small>字 / 分钟</small></output></label>
       <input id="reading-speed" type="range" ref={updateRangeFill} min="30" max={MAX_READING_SPEED} step="10" value={settings.speed} onChange={e => set('speed', Number(e.target.value))} />
       <div className="range-ends"><span>30 · 慢读</span><span>{MAX_READING_SPEED} · 快读</span></div>
@@ -387,14 +424,16 @@ export function SettingsPanel({ settings: initialSettings, onChange, onClose, bo
       <label className="transparent-setting"><input id="motion-paged" type="checkbox" checked={settings.motionMode === 'paged'} onChange={event => set('motionMode', event.target.checked ? 'paged' : 'continuous')} />定页阅读（正文不滑动）</label>
       <p className="field-note">默认开启。一屏内文字完全静止，只有指引线随当前字移动，读完一屏才整体换页；此时「视线停留行」不生效。阅读速度和位置计算不变。取消勾选可回到原来的连续滚动。</p>
       <label className="transparent-setting"><input id="page-turn-manual" type="checkbox" disabled={settings.motionMode !== 'paged'} checked={settings.pageTurn === 'manual'} onChange={event => set('pageTurn', event.target.checked ? 'manual' : 'auto')} />读完一屏等点击再翻页</label>
-      <p className="field-note">默认关闭，一屏读完自动换到下一屏。开启后页内仍按速度自动逐字推进，读完一屏停住，点正文、按空格或「前进一页」才继续；与句末暂停同时开启时取更早的边界。仅定页模式生效，不改变阅读位置与备份。</p>
+      <p className="field-note">默认开启。开启后页内仍按速度自动逐字推进，读完一屏停住，点正文、按空格 / →、左右滑动或点「前进一页」继续；关闭则一屏读完自动换到下一屏。与句末暂停同时开启时取更早的边界。仅定页模式生效，不改变阅读位置与备份。</p>
       <details className="settings-advanced"><summary>更多低运动选项 · 久读提醒</summary>
         <label className="transparent-setting"><input id="rest-reminder" type="checkbox" checked={settings.restReminder} onChange={event => set('restReminder', event.target.checked)} />连续阅读 20 分钟后柔和提醒</label>
         <p className="field-note">默认关闭；不打断、不暂停、不打卡，提示 8 秒后自动消失，暂停阅读会重新计时。</p>
       </details>
       <details className="settings-advanced"><summary>高级 · 视线停留行</summary><label className="range-label" htmlFor="cursor-row">视线停留行 <output>第 {settings.cursorRow} <small>行</small></output></label>
-        <input id="cursor-row" type="range" ref={updateRangeFill} min={MIN_CURSOR_ROW} max={MAX_VISIBLE_LINES} step="1" value={settings.cursorRow} onChange={e => set('cursorRow', Number(e.target.value))} />
-        <p className="field-note">从上往下数第2–30行；空间不足时临时适配，恢复后回到所选行，三种指引线都生效。</p>
+        <input id="cursor-row" type="range" ref={updateRangeFill} disabled={settings.motionMode === 'paged'} min={MIN_CURSOR_ROW} max={MAX_VISIBLE_LINES} step="1" value={settings.cursorRow} onChange={e => set('cursorRow', Number(e.target.value))} />
+        {settings.motionMode === 'paged'
+          ? <p className="field-note">定页阅读下不生效；关闭定页阅读后恢复。原值已保留，不会改变阅读位置。</p>
+          : <p className="field-note">从上往下数第2–30行；空间不足时临时适配，恢复后回到所选行，三种指引线都生效。</p>}
       </details>
     </section>
     <section className="settings-section" {...panel('ambient')}><h3>阅读环境音</h3>
@@ -402,9 +441,12 @@ export function SettingsPanel({ settings: initialSettings, onChange, onClose, bo
       <div className="layout-options" role="group" aria-label="环境音类型">{(['rain', 'wind', 'stream'] as const).map(sound => <button key={sound} aria-label={ambientNames[sound]} aria-pressed={settings.ambientSound === sound} onClick={() => { stopAmbient(); setAmbientNotice(''); set('ambientSound', sound); }}>{ambientNames[sound]}<small>{sound === 'rain' ? '轻柔雨幕 · 实录' : sound === 'wind' ? '风过树叶 · 实录' : '苏格兰浅溪 · 实录'}</small></button>)}</div>
       <label className="range-label" htmlFor="ambient-volume">环境音量<output>{settings.ambientVolume}%</output></label><input id="ambient-volume" type="range" ref={updateRangeFill} min="0" max="100" step="1" value={settings.ambientVolume} onChange={e => set('ambientVolume', Number(e.target.value))} />
       <div className="settings-preview-actions"><button type="button" data-preview="ambient" onClick={startAmbient}>试听环境音（10 秒）</button><button type="button" onClick={() => { stopAmbient(); setAmbientNotice('试听已停止'); }}>停止环境音试听</button></div>
-      <p className="field-note" role="status" data-preview-state={previewState}>{previewState === 'error' ? `试听失败：${previewError}。可重试，不影响阅读。` : previewState === 'playing' ? '环境音试听中 · 10 秒后自动停止' : previewState === 'loading' ? '正在准备本地环境音试听…' : ambientNotice}</p>
+      <p className="field-note" role="status" data-preview-state={previewState}>{previewState === 'error' ? `试听失败：${ambientActionMessage(previewError)}；可重试，不影响阅读。` : previewState === 'playing' ? '环境音试听中 · 10 秒后自动停止' : previewState === 'loading' ? '正在准备本地环境音试听…' : ambientNotice}</p>
+      {previewState === 'error' && previewError && <details className="field-note"><summary>试听错误详情（反馈时附上）</summary><p>{previewError}</p></details>}
       <label className="transparent-setting"><input id="ambient-continue" type="checkbox" checked={settings.ambientContinuePaused} onChange={e => set('ambientContinuePaused', e.target.checked)} />阅读暂停时继续播放</label>
       <p className="ambient-status field-note" role="status" data-audio-state={audioState}>{settings.ambientEnabled ? audioMessages[audioState] : '环境音已关闭'}</p>
+      {audioState === 'error' && audioError && <details className="field-note"><summary>环境音错误详情（反馈时附上）</summary><p>{audioError}</p></details>}
+      {audioState === 'error' && <div className="settings-preview-actions"><button type="button" className="text-button" onClick={retryAmbient}>重试环境音</button></div>}
       <p className="field-note">试听不改变开关或阅读位置；离开设置、切换分组或进入后台即停止。自然录音离线提供，阅读启停柔和过渡。请配合系统音量低音量使用；百分比不代表安全响度。</p>
       <details className="field-note"><summary>录音来源与授权</summary><p>柔雨：soundrecorder7（Freesound 167034）；微风：o_ciz（475448）；流水：BurghRecords（446019）。均为 CC0 1.0。使用作者公开高质量预览，非原始无损录音；保持原双声道，雨声左右相同，未人工扩宽。来源及处理记录随项目保存。</p></details>
     </section>
@@ -420,14 +462,19 @@ export function SettingsPanel({ settings: initialSettings, onChange, onClose, bo
       <div id="speech-rule-errors" role="status">{ruleDiagnosis.errors.length > 0 && <><p className="field-note">以下规则未启用；保存只保留草稿文字，不会启用无效行：</p><ul className="field-note">{ruleDiagnosis.errors.map(error => <li key={error.line}>第 {error.line} 行：{error.reason}</li>)}</ul></>}</div>
       <p className="field-note">安装版在设备本地合成，正文不上传、不调用云端服务；本地神经语音不可用时回退系统语音。</p>
       {settings.speechEngine === 'neural' && !neuralReady && <p className="field-note">当前安装包未提供本地神经语音模型，听书将自动使用系统语音。</p>}
-      {!availability.available && !neuralReady && <p className="field-note">{Capacitor.isNativePlatform() ? '此设备未检测到可用的离线中文语音；可检查手机系统「文字转语音」设置中的中文语音包。' : '网页版不支持离线听书与语音试听；请使用 Android 或 iPhone 安装版。'}</p>}
+      {availabilityError && <p className="field-note" role="status">{availabilityError}</p>}
+      {!availabilityError && !availability.available && !neuralReady && <p className="field-note">{Capacitor.isNativePlatform()
+        ? '此设备确实没有可用的离线中文语音；可检查手机系统「文字转语音」设置中的中文语音包，安装后点「重新检测」。'
+        : '网页版不支持离线听书与语音试听；请使用 Android 或 iPhone 安装版。'}</p>}
+      {Capacitor.isNativePlatform() && <div className="settings-preview-actions"><button type="button" className="text-button" disabled={checkingVoices} onClick={() => { void detectVoices(); }}>{checkingVoices ? '正在检测…' : '重新检测离线语音'}</button>{checkingVoices && <span className="field-note">正在重新检查设备离线语音…</span>}</div>}
     </section>
     <footer className="modal-footer settings-footer">
-      <div><button className="text-button" data-reset="group" onClick={resetGroup}><RotateCcw size={15} />恢复「{groupLabel}」默认</button><button className="text-button" data-reset="all" onClick={() => { stopPreviews(); setConfirmReset(true); }}>恢复全部默认</button>{onBackup && <button className="text-button" data-settings-backup onClick={openBackup}><HardDrive size={15} />数据备份</button>}</div>
-      <div className="settings-footer-actions"><button className="text-button" disabled={saving} onClick={discard}>放弃修改</button><button className="primary-button" disabled={saving} onClick={() => { void save(); }}>{saving ? '正在保存…' : ruleDiagnosis.errors.length ? `保存设置（${ruleDiagnosis.errors.length} 行读音未启用）` : '保存设置'} <Check size={16} /></button></div>
+      <div><button className="text-button" data-reset="group" onClick={() => { stopPreviews(); setConfirmDiscard(false); setConfirmReset(false); setConfirmResetGroup(true); }}><RotateCcw size={15} />恢复「{groupLabel}」默认（仅本分组）</button><button className="text-button" data-reset="all" onClick={() => { stopPreviews(); setConfirmDiscard(false); setConfirmResetGroup(false); setConfirmReset(true); }}>恢复全部默认</button>{onBackup && <button className="text-button" data-settings-backup onClick={openBackup}><HardDrive size={15} />数据备份</button>}</div>
+      <div className="settings-footer-actions"><button className="text-button" disabled={saving} onClick={discard}>放弃修改</button><button className="text-button" disabled={saving} onClick={() => { void save(false); }}>应用并继续调整</button><button className="primary-button" disabled={saving} onClick={() => { void save(true); }}>{saving ? '正在保存…' : ruleDiagnosis.errors.length ? `保存设置（${ruleDiagnosis.errors.length} 行读音未启用）` : '保存设置'} <Check size={16} /></button></div>
     </footer>
     {confirmDiscard && <Modal title="放弃未保存的修改？" onClose={() => setConfirmDiscard(false)} className="settings-confirm"><div className="settings-discard"><p>关闭会放弃本次修改，原有设置不变。</p><button type="button" className="primary-button" data-modal-autofocus onClick={() => setConfirmDiscard(false)}>继续编辑</button><button type="button" className="text-button" onClick={() => finishClose(leaveForBackup)}>{leaveForBackup ? '放弃修改并打开备份' : '放弃并关闭'}</button></div></Modal>}
-    {confirmReset && <Modal title="恢复全部默认？" onClose={() => setConfirmReset(false)} className="settings-confirm"><div className="settings-reset-confirm"><p>将重置所有分组的草稿；需要再点「保存设置」才会生效。</p><button type="button" className="primary-button" data-modal-autofocus onClick={() => setConfirmReset(false)}>继续编辑</button><button type="button" className="text-button" onClick={() => { setSettings({ ...defaultSettings }); setConfirmReset(false); setNotice('全部分组已恢复默认，尚未保存。'); }}>恢复全部草稿</button></div></Modal>}
+    {confirmReset && <Modal title="恢复全部默认？" onClose={() => setConfirmReset(false)} className="settings-confirm"><div className="settings-reset-confirm"><p>将重置所有分组的草稿；需要再点「保存设置」或「应用并继续调整」才会生效。</p><button type="button" className="primary-button" data-modal-autofocus onClick={() => setConfirmReset(false)}>继续编辑</button><button type="button" className="text-button" onClick={() => { setSettings({ ...defaultSettings }); setConfirmReset(false); setNotice('全部分组已恢复默认，尚未保存。'); }}>恢复全部草稿</button></div></Modal>}
+    {confirmResetGroup && <Modal title={`恢复「${groupLabel}」默认？`} onClose={() => setConfirmResetGroup(false)} className="settings-confirm"><div className="settings-reset-confirm"><p>仅把「{groupLabel}」这一分组的草稿恢复默认，其他分组未保存的调参不会改变；需要再点「保存设置」或「应用并继续调整」才会生效。</p><button type="button" className="primary-button" data-modal-autofocus onClick={() => setConfirmResetGroup(false)}>继续编辑</button><button type="button" className="text-button" onClick={() => { resetGroup(); setConfirmResetGroup(false); }}>恢复本组草稿</button></div></Modal>}
   </Modal>;
 }
 
@@ -436,7 +483,7 @@ export function Guide({ onClose }: { onClose: () => void }) {
   return <Modal title="一行之间，自在阅读" eyebrow="A LITTLE GUIDE / 使用指南" onClose={onClose} className="guide-modal">
     <p className="modal-description">不必追赶文字，让文字慢慢来到你面前。</p>
     <div className="guide-item"><BookOpen /><div><h3>把喜欢的书带进来</h3><p>支持 TXT（UTF-8、GB18030、带 BOM 的 UTF-16）、Word（.docx）和文字型 PDF。每本不超过 20 MB / 200 万字，PDF 不超过 2000 页。旧版 .doc 请另存为 .docx；扫描 PDF 需先做 OCR。只提取正文，不保留图表和原排版。</p></div></div>
-    <div className="guide-item"><MoveHorizontal /><div><h3>多行阅读，跟随滑动窗口</h3><p>语义模式保留段落、缩进和单词间隔；紧凑模式保留标点、去掉段落空白；无标点密排再去掉标点，连续排满，原文不变。排版不使用联网 AI；PDF 依提取换行，旧版书籍段落无法完整恢复，建议重新导入。在「指引线」里选跟随、留痕或留痕·渐隐：跟随像笔尖一样前移、走过不留；留痕从行首画到已读位置并保留各行线条；渐隐让越往前的线条越淡。三种方式都在换行时直接进入下一行文字下方，不飞行；正文持续上移，文字不放大、不变色。留痕按当前源阅读进度恢复，重排后重新定位，后退和重读时也随进度回退，不保存为永久批注。总时长只计算非标点文字（含数字、字母等），标点与空白不计时，换行不另加时间。「指引线」可调颜色、1–6px粗细、跟随线1–50字长度和渐隐的淡出行数；「节奏」可调30–1600字/分钟、按句推进和视线停留行第2–30行（不足时临时适配）；字号12–64px、最多2–30行在「文字」「排版」里。短行不足时覆盖全行。阅读顶部仅保留返回、书名和设置；底部居中放置播放与翻页按钮，页码跳转及进度同处一行。旧放大配置会忽略，书库和源阅读进度不变。前后按钮与左右键改为翻页，每页按当前实际显示行数计算，尾部不足一页仍计一页；支持输入页码跳转，翻页后暂停。字号、排版或方向改变会重新统计页数，保留源阅读位置。空格开始或暂停。旧版像素速度会重置为舒缓默认值，旧进度从阅读行起点恢复。</p></div></div>
+    <div className="guide-item"><MoveHorizontal /><div><h3>多行阅读，跟随滑动窗口</h3><p>语义模式保留段落、缩进和单词间隔；紧凑模式保留标点、去掉段落空白；无标点密排再去掉标点，连续排满，原文不变。排版不使用联网 AI；PDF 依提取换行，旧版书籍段落无法完整恢复，建议重新导入。在「指引线」里选跟随、留痕或留痕·渐隐：跟随像笔尖一样前移、走过不留；留痕从行首画到已读位置并保留各行线条；渐隐让越往前的线条越淡。三种方式都在换行时直接进入下一行文字下方，不飞行；正文持续上移，文字不放大、不变色。留痕按当前源阅读进度恢复，重排后重新定位，后退和重读时也随进度回退，不保存为永久批注。总时长只计算非标点文字（含数字、字母等），标点与空白不计时，换行不另加时间。「指引线」可调颜色、1–6px粗细、跟随线1–50字长度和渐隐的淡出行数；「节奏」可调30–1600字/分钟、按句推进和视线停留行第2–30行（不足时临时适配）；字号12–64px、最多2–30行在「文字」「排版」里。短行不足时覆盖全行。阅读顶部仅保留返回、书名和设置；底部居中放置播放与翻页按钮，页码跳转及进度同处一行。旧放大配置会忽略，书库和源阅读进度不变。前后按钮与左右键改为翻页，每页按当前实际显示行数计算，尾部不足一页仍计一页；支持输入页码跳转，翻页后暂停。字号、排版或方向改变会重新统计页数，保留源阅读位置。空格开始或暂停。默认开启定页阅读与「读完一屏等点击再翻页」：读完一屏会停住，点正文、按空格 / →、左右滑动或点「前进一页」继续；在「节奏」里关闭「读完一屏等点击再翻页」可改回一屏读完自动换页。旧版像素速度会重置为舒缓默认值，旧进度从阅读行起点恢复。</p></div></div>
     <div className="guide-item"><Smartphone /><div><h3>{native ? '独立 App，打开就能读' : '在 iPhone 上，像应用一样使用'}</h3><p>{native ? '禅阅已安装在手机中，不需要 Safari 或电脑运行。关闭手机的竖排方向锁定后，转动设备即可切换横竖屏。' : '在 Safari 中打开，点「分享 → 添加到主屏幕」。关闭手机的竖排方向锁定后，转动设备即可切换横竖屏。'}</p></div></div>
     <div className="guide-item"><Download /><div><h3>把宁静留在离线时刻</h3><p>{android ? '阅读引擎、PDF 字库和示例书都随 App 安装，首次启动也无需联网。导入时选择系统「文件」中的本地文档或下载目录，云盘文件需先下载。' : native ? '阅读引擎、PDF 字库和示例书都随 App 安装，首次启动也无需联网。导入时选择「文件 → 我的 iPhone」中的本地文件；尚未下载的 iCloud 文件需要先联网下载。' : '正式部署到 HTTPS 后，首次访问等待资源缓存完成，即可离线打开。开发预览不启用缓存。若系统清理了缓存，再次联网打开即可。'}</p></div></div>
     <div className="guide-item"><ShieldCheck /><div><h3>你的书，留在你的设备上</h3><p>{android ? '书籍解析全部在本地完成，不上传服务器。正文和笔记保存在 App 私有文件夹，设置与进度使用系统持久存储；不主动云同步，已关闭 Android 自动备份。' : native ? '书籍解析全部在本地完成，不上传服务器。正文保存在 App 私有文件夹，设置和进度存入系统持久存储。App 不提供跨设备同步；是否进入系统备份由你的 iPhone 备份设置决定。' : '书籍解析全部在本地完成，不上传服务器。书架与阅读进度保存在当前浏览器，不跨设备同步。'}</p></div></div>

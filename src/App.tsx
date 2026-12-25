@@ -44,7 +44,11 @@ export default function App() {
   const libraryScroll = useRef<number | null>(null);
   useLayoutEffect(() => { if (readingId === null && libraryScroll.current !== null) { window.scrollTo(0, libraryScroll.current); libraryScroll.current = null; } }, [readingId]);
   useEffect(() => () => { importController.current?.abort(); previewDecision.current?.(false); }, []);
-  const cancelImport = () => { importController.current?.abort(); previewDecision.current?.(false); setImportStatus('正在取消；已经加入书架的内容仍保留…'); };
+  const cancelImport = () => {
+    importController.current?.abort(); previewDecision.current?.(false);
+    setImportStatus('正在取消；已经加入书架的内容仍保留…');
+    setImportResults(previous => [...previous, { name: '本次导入', message: '已取消当前及剩余导入，已加入书架的内容仍保留' }]);
+  };
   const decidePreview = (accepted: boolean) => { previewDecision.current?.(accepted); previewDecision.current = null; setImportPreview(null); };
   const [dragging, setDragging] = useState(false);
   const [toast, setToast] = useState<Notice | null>(null);
@@ -57,16 +61,19 @@ export default function App() {
   const [saveIssues, setSaveIssues] = useState<string[]>([]), [retryingWrites, setRetryingWrites] = useState(false);
   const retryInFlight = useRef<Promise<void> | null>(null);
   const refreshSaveIssues = useCallback(() => setSaveIssues([...failedWrites.current.values()].map(value => value.message)), []);
-  const trackWrite = useCallback((key: string, action: () => Promise<unknown>, message: string, bookId?: string) => {
+  const trackWrite = useCallback((key: string, action: () => Promise<unknown>, message: string, bookId?: string): Promise<boolean> => {
     const revision = Symbol(); latestWrites.current.set(key, revision);
-    const pending = Promise.resolve().then(action).then(() => {
+    const pending: Promise<boolean> = Promise.resolve().then(action).then(() => {
       if (latestWrites.current.get(key) === revision && failedWrites.current.delete(key)) refreshSaveIssues();
+      return true;
     }, () => {
       if (latestWrites.current.get(key) === revision) {
         failedWrites.current.set(key, { revision, action, message, bookId }); refreshSaveIssues();
       }
+      return false;
     }).finally(() => pendingWrites.current.delete(pending));
     pendingWrites.current.add(pending);
+    return pending;
   }, [refreshSaveIssues]);
   const retryFailedWrites = useCallback(() => {
     if (retryInFlight.current) return retryInFlight.current;
@@ -88,9 +95,11 @@ export default function App() {
     retryInFlight.current = attempt;
     return attempt;
   }, [refreshSaveIssues]);
-  const waitWrites = async () => {
+  const waitWrites = async (action?: string): Promise<void> => {
     await retryFailedWrites();
-    if (failedWrites.current.size) throw new Error('最近的进度或设置尚未保存，备份操作已暂停。请检查空间后重试。');
+    if (failedWrites.current.size) throw new Error(action
+      ? `最近的进度或设置尚未保存，暂时无法${action}。请检查空间后重试。`
+      : '最近的进度或设置尚未保存，备份操作已暂停。请检查空间后重试。');
   };
 
   const notify = useCallback((message: string, kind: Notice['kind'] = 'success') => {
@@ -140,6 +149,7 @@ export default function App() {
   const readBook = (book: Book) => {
     libraryScroll.current = window.scrollY;
     setPanel(null);
+    if (!Capacitor.isNativePlatform() && activityOf(book).mode === 'listening') notify('当前版本不支持离线听书，请使用 Android 或 iPhone 安装版', 'error');
     const readingPreference = book.readingPreference ?? preferencesFor(settings);
     updateBook({ ...book, readingPreference, lastReadAt: Date.now() });
     if (!book.readingPreference) trackWrite(`preference:${book.id}`, () => saveBookState(book.id, { readingPreference }), '本书偏好尚未保存，请检查空间后重试。', book.id);
@@ -180,7 +190,7 @@ export default function App() {
     pendingWrites.current.add(pending);
     try { await pending; } finally { pendingWrites.current.delete(pending); }
   }, [replaceBooks, refreshSaveIssues]);
-  const updateSettings = (next: Settings) => {
+  const updateSettings = async (next: Settings) => {
     const book = booksRef.current.find(book => book.id === readingId);
     if (book) {
       const mode = book.readingPreference?.mode ?? 'reading';
@@ -190,7 +200,8 @@ export default function App() {
       next = { ...next, fontSize: settings.fontSize, speed: settings.speed, sentenceMode: settings.sentenceMode };
     }
     setSettings(next);
-    trackWrite('settings', () => saveSettings(next), '本次设置已生效，但未能保存到本机，请检查空间后重试。');
+    const saved = await trackWrite('settings', () => saveSettings(next), '本次设置已生效，但未能保存到本机，请检查空间后重试。');
+    if (!saved) throw new Error('本次设置已生效，但未能保存到本机，请检查空间后重试。');
   };
   const updateQuickSettings = (change: Partial<Pick<Settings, 'speed' | 'fontSize'>>) => {
     const book = booksRef.current.find(value => value.id === readingId);
@@ -208,25 +219,29 @@ export default function App() {
     setBusy(true); setImportPreview(null);
     setImportResults([]);
     let succeeded = 0;
+    const queue = files.slice(0, 10), skipped = files.slice(10);
     try {
-      if (files.length > 10) {
-        setImportResults([{ name: '本次未导入', error: '一次最多导入 10 本书，请分批选择。' }]);
-        return;
-      }
-      for (const [index, file] of files.entries()) {
+      if (skipped.length) setImportResults([
+        { name: '本次最多导入 10 本，请分批选择', error: '一次最多导入 10 本，请分批选择，以下文件已跳过：' },
+        ...skipped.map(value => ({ name: value.name, message: '已跳过，未加入书架' })),
+      ]);
+      for (const [index, file] of queue.entries()) {
         if (controller.signal.aborted) {
-          setImportResults(previous => [...previous, ...files.slice(index).map(value => ({ name: value.name, message: '已取消，未加入书架' }))]); break;
+          setImportResults(previous => [...previous, ...queue.slice(index).map(value => ({ name: value.name, message: '已取消，未加入书架' }))]); break;
         }
         try {
-          const book = await importBook(file, status => setImportStatus(`${index + 1} / ${files.length} · ${status}`), controller.signal);
+          const book = await importBook(file, status => setImportStatus(`${index + 1} / ${queue.length} · ${status}`), controller.signal);
           if (controller.signal.aborted) throw new DOMException('已取消导入', 'AbortError');
-          const existing = booksRef.current.find(current => current.lines.length === book.lines.length && current.lines.every((line, i) => line === book.lines[i]));
+          // 先按行数、总字符数与开头若干行做廉价预筛，再对候选逐行比较，避免大文件导入时冻结界面。
+          const candidates = booksRef.current.filter(current => current.lines.length === book.lines.length && textLength(current.lines) === textLength(book.lines)
+            && current.lines.slice(0, 5).every((line, i) => line === book.lines[i]));
+          const existing = candidates.find(current => current.lines.every((line, i) => line === book.lines[i]));
           const updated = existing ? updateImportedTypography(existing, book) : null;
           if (existing && !updated) {
             setImportResults(previous => [...previous, { name: file.name, message: '这本书已经在书架中，可以直接打开', bookId: existing.id }]); continue;
           }
           if (book.format === 'PDF' || book.lines.slice(0, 20).some(line => line.includes('\ufffd'))) {
-            setImportStatus(`${index + 1} / ${files.length} · 解析完成，请确认文字`);
+            setImportStatus(`${index + 1} / ${queue.length} · 解析完成，请确认文字`);
             setImportPreview(book);
             const accepted = await new Promise<boolean>(resolve => { previewDecision.current = resolve; });
             previewDecision.current = null; setImportPreview(null);
@@ -234,7 +249,7 @@ export default function App() {
               setImportResults(previous => [...previous, { name: file.name, message: '已跳过，未加入书架' }]); continue;
             }
           }
-          setImportStatus(`${index + 1} / ${files.length} · 正在保存 ${file.name}`);
+          setImportStatus(`${index + 1} / ${queue.length} · 正在保存 ${file.name}`);
           await saveBook(updated ?? book);
           replaceBooks(updated ? booksRef.current.map(current => current.id === updated.id ? updated : current) : [...booksRef.current, book]);
           succeeded++;
@@ -348,7 +363,7 @@ export default function App() {
       <div className="import-limits"><span>每本 ≤ 20 MB / 200万字符</span><span>每次最多10本 · PDF最多2000页</span></div>
       {busy && <button className="secondary-button import-cancel" onClick={cancelImport}>取消当前及剩余导入</button>}
       {importPreview && <section className="import-preview" aria-label="导入文字预览"><h3>确认《{importPreview.title}》的文字</h3><p>{textLength(importPreview.lines)}字符 · {importPreview.contents?.length ?? 0}项目录。只保存解析文字，不保留原版式。</p><pre>{importPreview.lines.slice(0, 6).join('\n').slice(0, 700)}</pre><div className="tools-actions"><button className="secondary-button" onClick={() => decidePreview(false)}>跳过这本</button><button className="primary-button" onClick={() => decidePreview(true)}>加入书架</button></div></section>}
-      <p className="field-note">Word .docx 保留字号层级与加粗；PDF 尽量保留可识别字体，扫描件需先 OCR。字号随阅读设置整体调整，不复刻原页版式。旧书请重新导入原文件：正文完全相同时补充格式或目录并保留进度与书签。阅读时点击顶部书名，即可打开目录、搜索和书签摘录。</p>
+      <p className="field-note">Word .docx 保留字号层级与加粗；PDF 尽量保留可识别字体，扫描件需先 OCR。字号随阅读设置整体调整，不复刻原页版式。旧书请重新导入原文件：正文完全相同时补充格式或目录并保留进度与书签。EPUB/MOBI 暂不支持，请先转成 TXT 或 .docx 后导入。阅读时点击顶部书名，即可打开目录、搜索和书签摘录。</p>
       {importResults.length > 0 && <ul className="import-results" aria-live="polite">{importResults.map((result, index) => <li key={index} className={result.error ? 'error' : 'success'}>{result.error ? <CircleHelp size={18} /> : <CheckCircle2 size={18} />}<div><strong>{result.name}</strong><p>{result.error ?? result.message ?? '已加入书架，随时开始阅读'}</p>{result.bookId && <button className="text-button" disabled={busy} onClick={() => openImported(result.bookId!)}>打开这本书</button>}</div></li>)}</ul>}
       <div className="notice"><ShieldCheck size={18} /><span>文件只在你的设备上处理，不会被上传。请保留原始文件作为备份。</span></div>
       <button className="primary-button full-width" disabled={busy} onClick={() => firstImport?.bookId ? openImported(firstImport.bookId) : setPanel(null)}>{busy ? '正在导入…' : firstImport ? '立即阅读' : '完成'}</button>
@@ -358,14 +373,16 @@ export default function App() {
       <div className="manage-summary"><BookCover book={managed} small /><div><h3>{managed.title}</h3><p>{managed.format} · 约 {textLength(managed.lines)} 字</p><span>{managed.sample ? '禅阅原创示例，可自由移除' : `导入于 ${new Date(managed.createdAt).toLocaleDateString('zh-CN')}`}</span><span>{activities.get(managed.id)?.detail}</span></div></div>
       {manageError && <p className="error-note" role="alert">{manageError}</p>}
       <form onSubmit={async event => {
-        event.preventDefault(); if (!newTitle.trim()) return; setManaging(true); setManageError('');
+        event.preventDefault(); if (!newTitle.trim()) return;
+        if (newTitle.trim() === managed.title) { setManageId(null); return; }
+        setManaging(true); setManageError('');
         const renamed = { ...managed, title: newTitle.trim() };
         try { await saveBook(renamed); replaceBooks(booksRef.current.map(book => book.id === renamed.id ? renamed : book)); setManageId(null); notify('书名已更新'); }
         catch { setManageError('书名尚未保存，请检查本机空间后重新点击“保存书名”。输入内容仍保留。'); } finally { setManaging(false); }
       }}><label className="input-label" htmlFor="rename-book">书籍名称</label><input className="text-input" id="rename-book" value={newTitle} onChange={event => setNewTitle(event.target.value)} required maxLength={150} />
         <button className="primary-button full-width" type="submit" disabled={managing || !newTitle.trim()}><Pencil size={16} />保存书名</button>
       </form>
-      <div className="delete-area">{confirmDelete ? <><p>确定移除《{managed.title}》？本地书籍、阅读进度、书签与摘录将被删除，原始文件不受影响。</p><div><button className="text-button" disabled={managing} onClick={() => setConfirmDelete(false)}>再想想</button><button className="danger-button" disabled={managing} onClick={async () => {
+      <div className="delete-area">{confirmDelete ? <><p>确定移除《{managed.title}》？此操作不可撤销，建议先到「备份与恢复」导出备份。本地书籍、阅读进度、书签与摘录将被删除，原始文件不受影响。</p><div><button className="secondary-button" disabled={managing} onClick={() => { setConfirmDelete(false); setManageId(null); setPanel('backup'); }}>先去备份</button><button className="text-button" disabled={managing} onClick={() => setConfirmDelete(false)}>再想想</button><button className="danger-button" disabled={managing} onClick={async () => {
         setManaging(true); setManageError('');
         try {
           await deleteBook(managed.id);
@@ -373,7 +390,7 @@ export default function App() {
           for (const key of latestWrites.current.keys()) if (key === managed.id || key.endsWith(`:${managed.id}`)) {
             latestWrites.current.delete(key); failedWrites.current.delete(key);
           }
-          refreshSaveIssues(); setManageId(null); notify('已从书架移除');
+          refreshSaveIssues(); setManageId(null); notify(`已移除《${managed.title}》，原始文件不受影响；如需找回请用原始文件重新导入`);
         } catch { setManageError('移除未完成，原始文件不受影响。请检查本机空间后再次点击“确认移除”。'); } finally { setManaging(false); }
       }}>确认移除</button></div></> : <button className="text-button danger-text" disabled={managing} onClick={() => setConfirmDelete(true)}><Trash2 size={16} />从书架移除</button>}</div>
     </Modal>}
