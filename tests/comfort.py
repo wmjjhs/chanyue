@@ -174,6 +174,8 @@ def fade_sample(page, duration=0):
 
 def assert_fade(page, engine):
     page.get_by_role('button', name='阅读设置', exact=True).click()
+    # 渐隐层次采样依赖连续滚动与「视线停留行」；默认定页阅读下该控件禁用。
+    setting_control(page, '#motion-paged').uncheck()
     setting_control(page, name='留痕·渐隐').click()
     expect(setting_control(page, name='留痕·渐隐')).to_have_attribute('aria-pressed', 'true')
     setting_control(page, name='隐藏标点').click()
@@ -270,7 +272,7 @@ def assert_audio_errors(browser, device, url):
         page.get_by_role('button', name='阅读《音频恢复》', exact=True).click()
         page.get_by_role('button', name='阅读设置', exact=True).click()
         setting_control(page, '#ambient-enabled').check(); setting_control(page, '#ambient-volume').fill('60')
-        for failure, message in [('missing', 'E03 音频响应异常（状态404）'), ('invalid', 'E04 音频数据不完整'), ('decode', 'E05 音频解码失败')]:
+        for failure, message, code in [('missing', '音频资源响应异常', 'E03'), ('invalid', '本地音频数据不完整', 'E04'), ('decode', '音频解码失败', 'E05')]:
             mode['value'] = failure
             save_settings(page)
             before = position(page)
@@ -279,6 +281,8 @@ def assert_audio_errors(browser, device, url):
             page.get_by_role('button', name='阅读设置', exact=True).click()
             expect(setting_control(page, '.ambient-status')).to_have_attribute('data-audio-state', 'error')
             expect(setting_control(page, '.ambient-status')).to_contain_text(message)
+            expect(setting_control(page, '.ambient-status')).to_contain_text('错误码 ' + code)
+            expect(page.get_by_role('button', name='重试环境音')).to_be_visible()
             assert active_count(page) == 0
         page.screenshot(path=str(ARTIFACTS / 'audio-error-detail.png'))
         mode['value'] = 'normal'
